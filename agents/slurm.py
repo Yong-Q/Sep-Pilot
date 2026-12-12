@@ -661,64 +661,68 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
     if cancellation_requested and status == "CANCELLED":
         return result
 
-    # For terminal failures / finished-but-unaccounted jobs, read stderr +
-    # run.log tail. On gpu2 sacct is DISABLED, so a failed job often reports
-    # "UNKNOWN" instead of "FAILED" — we detect failure from the OUTPUT:
-    #   - the job's .err file contains a failure marker, or
-    #   - the work_dir run.log shows "FATAL"/"ERROR: RASPA simulation FAILED",
-    #   - no valid loading data was produced.
-    if is_terminal and (result["failed"] or status in ("", "UNKNOWN")):
-        stderr_tail = _read_slurm_stderr(job_id, result_host, work_dir)
+    # A shared result tree is not a receipt for an unaccounted job. Older
+    # native GCMC scripts wrote their success footer to job-specific Slurm
+    # stdout, even when they did not publish a job.done marker.
+    if status == "UNKNOWN":
+        if not work_dir or not job_id.isdigit():
+            return result
+        footer = re.compile(r"GCMC (?:isotherm job completed|batch job completed for [1-9]\d* CIFs x [1-9]\d* gases)")
+        if result_host == "local":
+            logs = Path(work_dir) / "logs"
+
+            def owned_log_tails(suffix):
+                paths = [*logs.glob(f"*_{job_id}.{suffix}"), logs / f"{job_id}.{suffix}"]
+                for path in paths:
+                    try:
+                        if path.is_symlink() or not path.is_file():
+                            continue
+                        with path.open("rb") as stream:
+                            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
+                            yield stream.read(4096).decode(errors="replace").strip()
+                    except OSError:
+                        continue
+
+            stderr_tail = "\n".join(tail for tail in owned_log_tails("err") if tail)
+            completion_footer = not stderr_tail and any(
+                tail and footer.fullmatch(tail.splitlines()[-1]) for tail in owned_log_tails("out"))
+        else:
+            # Query the remote filesystem once. Only exact-ID filenames and
+            # the native final output line can establish a legacy completion.
+            prefix = shlex.quote(str(Path(work_dir) / "logs"))
+            shell = (
+                f'for f in {prefix}/*_{job_id}.err {prefix}/{job_id}.err; do '
+                '[ -f "$f" ] && [ ! -L "$f" ] && tail -c 4096 -- "$f" >&2; done; '
+                f'for f in {prefix}/*_{job_id}.out {prefix}/{job_id}.out; do '
+                '[ -f "$f" ] && [ ! -L "$f" ] && tail -c 4096 -- "$f" | tail -n 1; done; true'
+            )
+            reply = _query_remote(result_host, shell)
+            stderr_tail = reply.stderr.strip() if reply and reply.returncode == 0 else ""
+            completion_footer = bool(reply and reply.returncode == 0 and not stderr_tail and
+                                     any(footer.fullmatch(line) for line in reply.stdout.splitlines()))
+        if completion_footer:
+            result.update(status="COMPLETED", terminal=True, failed=False,
+                          note="The native completion footer was found in this job's Slurm stdout.")
+            return result
+        if not stderr_tail:
+            result["note"] = "No scheduler record or job-specific completion evidence is available."
+            return result
+
+    if is_terminal and (result["failed"] or status == "UNKNOWN"):
+        if status != "UNKNOWN":
+            stderr_tail = _read_slurm_stderr(job_id, result_host, work_dir)
         if stderr_tail:
             result["error"] = stderr_tail
         try:
             from .raspa_errors import summarize_run_log
             combined = stderr_tail
-            if work_dir:
-                if result_host != "local" and result_host:
-                    _rl_proc = subprocess.run(
-                        ["ssh", result_host, f"tail -c 2000 {work_dir}/P_*/run.log 2>/dev/null | tail -c 2000"],
-                        capture_output=True, text=True, timeout=15,
-                    )
-                else:
-                    _rl_proc = subprocess.run(
-                        ["bash", "-c", f"tail -c 2000 {work_dir}/P_*/run.log 2>/dev/null | tail -c 2000"],
-                        capture_output=True, text=True, timeout=15,
-                    )
-                rl = _rl_proc.stdout.strip()
-                if rl:
-                    combined += "\n" + rl[-2000:]
-                    result["run_log_tail"] = rl[-2000:]
-            # ── Data-verified completion short-circuit ─────────────────────
-            # On sacct-disabled hosts a finished job leaves squeue and is
-            # reported UNKNOWN even when it SUCCEEDED.  This RASPA build only
-            # writes the CIF preamble into run.log (fully-buffered stdout);
-            # the authoritative log incl. "Average loading absolute" /
-            # "Simulation finished" lives in P_*/Output/System_0/*.data.
-            # So when .err is clean AND >=1 pressure .data has non-zero
-            # loading AND run.log carries no real failure marker, declare
-            # COMPLETED — do NOT let the shared short run.log tail trip the
-            # raspa_error classifier into a fake "CIF parse failure"
-            # (that false positive caused ~20 pointless resubmissions).
-            if status in ("", "UNKNOWN"):
-                try:
-                    _zv = _all_pressures_zero_loading(work_dir, result_host)
-                    _data_ok = _zv is False
-                except Exception:
-                    _data_ok = False
-                _rl_low = (rl or "").lower()
-                _rl_hard_fail = any(m in _rl_low for m in (
-                    "raspa simulation failed", "fatal", "segmentation fault",
-                    "core dumped", "traceback"))
-                if _data_ok and not _rl_hard_fail and not (stderr_tail or "").strip():
-                    result["status"] = "COMPLETED"
-                    result["failed"] = False
-                    result["terminal"] = True
-                    result["note"] = (
-                        "sacct 不可用：作业已离开 squeue 故报 UNKNOWN；但 .err 为空且 .data "
-                        "含非零 loading（按数据判定为完成）。run.log 仅含 CIF 前导属该 RASPA "
-                        "构建 stdout 缓冲的正常行为，不是解析失败。")
-                    return result
+            if work_dir and status != "UNKNOWN":
+                command = f"tail -c 2000 {shlex.quote(work_dir)}/P_*/run.log 2>/dev/null | tail -c 2000"
+                argv = ["ssh", result_host, command] if result_host != "local" else ["bash", "-c", command]
+                run_log = subprocess.run(argv, capture_output=True, text=True, timeout=15).stdout.strip()
+                if run_log:
+                    combined += "\n" + run_log[-2000:]
+                    result["run_log_tail"] = run_log[-2000:]
             ra = summarize_run_log(combined)
             if ra["raspa_error"]:
                 result["diagnosis"] = {
@@ -746,7 +750,7 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
     # forcefield mismatch, blocked pores). Detect it from the .data files so
     # JobWatch can wake the agent — runs for ANY terminal job, not just ones
     # SLURM already marked FAILED.
-    if is_terminal and not result["failed"] and work_dir:
+    if status == "COMPLETED" and not result["failed"] and work_dir:
         try:
             _zero = _all_pressures_zero_loading(work_dir, result_host)
             if _zero is not None and _zero is True:

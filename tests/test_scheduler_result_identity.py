@@ -60,3 +60,47 @@ def test_archive_preserves_script_in_submission_receipt(tmp_path):
     receipt = preserve_attempt_logs({'attempt_id': 'abc123',
                                      'last_result': {'work_dir': str(work), 'script': str(correct)}}, tmp_path)
     assert [item['source'] for item in receipt['files']] == [str(correct)]
+
+
+@pytest.mark.parametrize('source,stdout,expected', [
+    ('999', 'GCMC isotherm job completed', 'UNKNOWN'),
+    ('123', 'starting analysis', 'UNKNOWN'),
+    ('123', 'GCMC isotherm job completed', 'COMPLETED'),
+    ('123', 'GCMC batch job completed for 2 CIFs x 3 gases', 'COMPLETED'),
+])
+def test_unaccounted_job_requires_its_own_finish_evidence(tmp_path, monkeypatch, source, stdout, expected):
+    monkeypatch.setattr(slurm, 'get_config', lambda: SimpleNamespace(project_root=tmp_path))
+    monkeypatch.setattr(slurm.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(
+        returncode=0, stdout='', stderr=''))
+    data = tmp_path / 'P_1' / 'Output' / 'System_0'
+    data.mkdir(parents=True)
+    (data / 'old.data').write_text('Average loading absolute 1.5\n')
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    (logs / f'gcmc_{source}.out').write_text(stdout + '\n')
+    (logs / 'gcmc_999.err').write_text('FATAL unrelated failure\n')
+    result = slurm.check_job_status('123', work_dir=str(tmp_path))
+    assert result['status'] == expected
+    assert not result['failed'] and not result.get('error')
+
+
+def test_unaccounted_job_without_workspace_remains_unconfirmed(tmp_path, monkeypatch):
+    monkeypatch.setattr(slurm, 'get_config', lambda: SimpleNamespace(project_root=tmp_path))
+    monkeypatch.setattr(slurm.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(
+        returncode=0, stdout='', stderr=''))
+    monkeypatch.setattr(slurm, '_all_pressures_zero_loading', lambda *args: pytest.fail('no work directory'))
+    result = slurm.check_job_status('123')
+    assert result['status'] == 'UNKNOWN' and not result['failed']
+
+
+def test_unaccounted_remote_job_uses_remote_exact_id_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(slurm, 'get_config', lambda: SimpleNamespace(project_root=tmp_path))
+    def scheduler(argv, **kwargs):
+        stdout = ''
+        if argv[0] == 'ssh' and 'for f in' in argv[-1]:
+            assert argv[1] == 'compute-host'
+            assert '*_123.out' in argv[-1] and '*_123.err' in argv[-1]
+            stdout = 'GCMC isotherm job completed\n'
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+    monkeypatch.setattr(slurm.subprocess, 'run', scheduler)
+    assert slurm.check_job_status('123', host='compute-host', work_dir='/work/a b')['status'] == 'COMPLETED'
