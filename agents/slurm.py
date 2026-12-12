@@ -582,11 +582,13 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
     #     vanished job WITHOUT the indicator is a failure (fell over, killed,
     #     node died). This is strictly more reliable than guessing from output
     #     files. Local jobs only (remote job.done lives on the remote host).
-    if status in ("", "UNKNOWN") and work_dir:
+    conflicting_marker = False
+    if status in ("", "UNKNOWN") and work_dir and not host:
         try:
             _done = os.path.join(work_dir, "job.done")
             if os.path.isfile(_done):
                 _content = Path(_done).read_text(errors="ignore").strip()
+                conflicting_marker = _content != job_id
                 if _content == job_id:
                     status = "COMPLETED"
                     node = node or "local"
@@ -632,6 +634,9 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
         "terminal": is_terminal,
         "failed": normalized['failed'],
     }
+    if conflicting_marker and status == "UNKNOWN":
+        result["note"] = "Completion marker belongs to another job; shared results cannot establish this job's status."
+        return result
     if _scontrol_exit_code:
         result["exit_code"] = _scontrol_exit_code
 

@@ -19,8 +19,9 @@ def preserve_attempt_logs(entry, session_root):
         folder = Path(value).resolve()
         if not folder.is_relative_to(root) or not folder.is_dir():
             continue
+        submitted_script = Path(receipt.get("script") or folder / "submit.sh")
         for file in folder.iterdir():
-            if file.name == 'submit.sh' or file.suffix in {'.log', '.out', '.err'}:
+            if file == submitted_script or file.suffix in {'.log', '.out', '.err'}:
                 if file.is_file() and not file.is_symlink():
                     sources.add(file)
     destination = root / 'attempt_evidence' / attempt

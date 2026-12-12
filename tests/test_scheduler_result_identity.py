@@ -39,3 +39,24 @@ def test_concurrent_submissions_pass_distinct_immutable_scripts(tmp_path, monkey
         receipts = list(pool.map(lambda script: slurm.submit_sbatch_local(script, str(tmp_path)), scripts))
     assert [r['job_id'] for r in receipts] == list(map(str, range(1, 6)))
     assert [Path(r['script']).read_text() for r in receipts] == scripts
+
+
+def test_other_jobs_results_do_not_override_conflicting_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(slurm, "get_config", lambda: SimpleNamespace(project_root=tmp_path))
+    monkeypatch.setattr(slurm.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(slurm, "_all_pressures_zero_loading", lambda *args: False)
+    (tmp_path / 'job.done').write_text('1234')
+    assert slurm.check_job_status("123", work_dir=str(tmp_path))["status"] == "UNKNOWN"
+
+
+def test_archive_preserves_script_in_submission_receipt(tmp_path):
+    from agents.attempt_evidence import preserve_attempt_logs
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'submit.sh').write_text('first attempt')
+    correct = work / 'submit-second.sh'
+    correct.write_text('second attempt')
+    receipt = preserve_attempt_logs({'attempt_id': 'abc123',
+                                     'last_result': {'work_dir': str(work), 'script': str(correct)}}, tmp_path)
+    assert [item['source'] for item in receipt['files']] == [str(correct)]
