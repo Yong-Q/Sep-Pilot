@@ -40,3 +40,7 @@ reports/
 output/
 results/
 *.log
+
+# Local test stores and transient model replies carry session data.
+/tmp/pytest-isolation-*/
+/tmp/bimem-codex-*/
