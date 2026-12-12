@@ -159,7 +159,8 @@ class JobWatch:
                 return {'job_id':job_id,'cancelled':True,'request_sent':True,'scheduler_status':'CANCELLED',
                         'notified':False,'message':'原取消已由调度器确认；不重复发送。'}
             if rec.get('cancel_request', {}).get('status') in {'intent', 'sent', 'uncertain'}:
-                evidence = slurm.check_job_status(job_id, host=host, work_dir=rec.get('work_dir', ''))
+                evidence = slurm.check_job_status(
+                    job_id, host=host, work_dir=rec.get('work_dir', ''), cancellation_requested=True)
                 confirmed = bool(evidence.get('terminal')) and str(evidence.get('status', '')).upper().startswith('CANCELLED')
                 return {'job_id': job_id, 'cancelled': confirmed, 'request_sent': rec['cancel_request']['status'] == 'sent',
                         'scheduler_status': evidence.get('status', 'UNKNOWN'), 'notified': self.mark_cancelled(job_id) if confirmed else False,
@@ -180,7 +181,8 @@ class JobWatch:
             if not ok:
                 return {'job_id': job_id, 'cancelled': False, 'request_sent': False,
                         'message': proc.stderr.strip() or 'scancel failed', 'notified': False}
-            evidence = slurm.check_job_status(job_id, host=host, work_dir=rec.get('work_dir', ''))
+            evidence = slurm.check_job_status(job_id, host=host, work_dir=rec.get('work_dir', ''),
+                                              cancellation_requested=True)
             confirmed = bool(evidence.get('terminal')) and str(evidence.get('status', '')).upper().startswith('CANCELLED')
             return {'job_id': job_id, 'cancelled': confirmed, 'request_sent': True,
                     'scheduler_status': evidence.get('status', 'UNKNOWN'),
@@ -221,6 +223,8 @@ class JobWatch:
             if not rec:
                 return False
             rec["state"] = "CANCELLED"
+            rec["cancelled_by_user"] = True
+            rec["diagnosis"] = {}
             if rec.get('cancel_request'):
                 rec['cancel_request']['status'] = 'confirmed'
             rec["terminal"] = True
@@ -294,9 +298,12 @@ class JobWatch:
                 "用 diagnose_job(job_id=..., work_dir=...) 获取完整 stderr/run.log 和软件级原因，"
                 "修复后重新提交；若无法修复，如实告知用户失败原因并给出替代方案，不要编造数据。"
             )
-            if rec.get('cancelled_by_user'):
-                msg = (f'⚠️ [作业故障提醒] 用户主动取消的作业{job_id}，调度器状态为{state}。{summary}\n{_loc}\n'
-                       '这是用户停止请求，不是需要自动修复重提的计算故障。保留证据，向主chat交付取消状态；不得自动重提或解除用户暂停。')
+            if state == 'CANCELLED' and rec.get('cancelled_by_user'):
+                msg = (f'[JobWatch] 用户已停止作业 {job_id}，调度器已确认 CANCELLED。\n{_loc}\n'
+                       '保留已有结果，并将停止状态交付给主智能体。')
+            elif rec.get('cancelled_by_user'):
+                msg = (f'[JobWatch] 作业 {job_id} 已收到停止请求，调度器记录的终态为 {state}。\n'
+                       f'{summary}\n{_loc}\n保留故障证据，等待用户决定是否重新运行。')
             payload = {
                 "job_id": job_id,
                 "conv_id": rec.get("conv_id", ""),
@@ -404,7 +411,10 @@ class JobWatch:
         for rec in jobs:
             job_id = rec["job_id"]
             hit = batch.get(job_id)
-            if hit is not None and not hit.get("failed"):
+            requested_stop = bool(rec.get('cancelled_by_user') or
+                                  (rec.get('cancel_request') or {}).get('status') in {'intent', 'sent', 'uncertain', 'confirmed'})
+            if hit is not None and (not hit.get("failed") or
+                                    (requested_stop and hit.get('status') == 'CANCELLED')):
                 # Cheap path: PENDING/RUNNING/COMPLETED from the batch query.
                 st = hit
             else:
@@ -412,7 +422,8 @@ class JobWatch:
                 # gpu2 has no accounting) OR the batch saw a terminal failure
                 # that needs software-level diagnosis before notifying.
                 try:
-                    st = slurm.check_job_status(job_id, work_dir=rec.get("work_dir", ""))
+                    options = {'cancellation_requested': True} if requested_stop else {}
+                    st = slurm.check_job_status(job_id, work_dir=rec.get("work_dir", ""), **options)
                 except Exception as e:
                     print(f"  [JobWatch] poll error {job_id}: {e}", flush=True)
                     continue
@@ -485,7 +496,9 @@ class JobWatch:
                         output_files=rec.get("charged_cifs") or None)
             except Exception as _te:
                 print(f"  [TaskLine] sync error {job_id}: {_te}", flush=True)
-            if failed:
+            if requested_stop and state == 'CANCELLED':
+                self.mark_cancelled(job_id)
+            elif failed:
                 diag = st.get("diagnosis") or {}
                 summary = "stderr 摘要: " + (st.get("error") or "")[:400]
                 if diag.get("cause"):

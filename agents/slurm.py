@@ -491,7 +491,8 @@ def _accounting_record(output: str, job_id: str):
     return None
 
 
-def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[str, Any]:
+def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
+                     cancellation_requested: bool = False) -> Dict[str, Any]:
     """Check SLURM job status via squeue/sacct.
 
     Returns an enriched dict with:
@@ -588,8 +589,9 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
             _done = os.path.join(work_dir, "job.done")
             if os.path.isfile(_done):
                 _content = Path(_done).read_text(errors="ignore").strip()
-                conflicting_marker = _content != job_id
-                if _content == job_id:
+                # Older writers appended a literal success word after the ID.
+                conflicting_marker = _content not in {job_id, f"{job_id} done"}
+                if not conflicting_marker:
                     status = "COMPLETED"
                     node = node or "local"
         except Exception:
@@ -639,6 +641,11 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
         return result
     if _scontrol_exit_code:
         result["exit_code"] = _scontrol_exit_code
+
+    # A confirmed requested stop has a known cause. Opening solver logs here
+    # can stall scheduler reconciliation on shared filesystem leases.
+    if cancellation_requested and status == "CANCELLED":
+        return result
 
     # For terminal failures / finished-but-unaccounted jobs, read stderr +
     # run.log tail. On gpu2 sacct is DISABLED, so a failed job often reports

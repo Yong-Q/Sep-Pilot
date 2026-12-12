@@ -146,3 +146,31 @@ def test_unknown_scheduler_state_does_not_erase_log_confirmed_failure(tmp_path):
     restarted = JobWatch(watch_file=path)
     record = restarted.get('401')
     assert record['failed'] and record['terminal'] and record['notified']
+
+
+def test_confirmation_of_requested_stop_skips_solver_diagnosis(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agents import task_line
+
+    watch = JobWatch(str(tmp_path / 'watch.json'))
+    watch.register('9123', work_dir=str(tmp_path), conv_id='probe', username='tester')
+    monkeypatch.setattr(task_line, '_store', task_line.TaskLineStore(str(tmp_path / 'lines.json')))
+    monkeypatch.setattr(slurm.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout='RUNNING|0:01|node24|None', stderr=''))
+    sent = watch.cancel('9123', control_root=tmp_path)
+    assert sent['request_sent'] and not sent['cancelled']
+    # The persisted request and confirmed scheduler state suffice after restart.
+    watch = JobWatch(str(tmp_path / 'watch.json'))
+    monkeypatch.setattr(slurm, 'batch_fetch_states', lambda ids: {})
+    monkeypatch.setattr(slurm.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout='CANCELLED|0:02|node24|None', stderr=''))
+    def unexpected_logs(*args):
+        raise AssertionError('requested cancellation unexpectedly opened solver logs')
+    monkeypatch.setattr(slurm, '_read_slurm_stderr', unexpected_logs)
+    watch._poll_once()
+    assert watch.get('9123')['cancel_request']['status'] == 'confirmed'
+    notice, = watch.drain_notifications()
+    assert notice['state'] == 'CANCELLED' and notice['cancelled_by_user']
+    assert notice['diagnosis'] == {} and '故障' not in notice['message']
+    assert watch.cancel('9123', control_root=tmp_path)['cancelled']
+    assert watch.drain_notifications() == []
