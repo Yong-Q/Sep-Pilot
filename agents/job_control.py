@@ -169,6 +169,8 @@ def retarget_queued_job(job_id, nodelist, partition, username, conv_id, project_
         raise ValueError('retarget requires one literal node/partition and numeric job ID')
     watch=get_watch();job=watch.get(str(job_id)) or {}
     if (job.get('username'),job.get('conv_id'))!=(username,conv_id):raise PermissionError('job belongs to another user/session')
+    if job.get('scheduler_host'):
+        return {'blocked': True, 'executed': False, 'reason': 'retarget requires resource inventory from the registered remote scheduler'}
     root=Path(project_root)/'runs'/username/conv_id
     lock=ConversationLock(root/'job_control'/f'{job_id}.lock')
     if not lock.acquire(blocking=False):return {'blocked':True,'executed':False,'reason':'job scheduling control already in progress'}

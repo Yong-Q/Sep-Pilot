@@ -3405,7 +3405,7 @@ class ParallelWorkflow:
             if (record.get('username'),record.get('conv_id'))!=(self.username,self.conv_id):raise PermissionError('foreign job')
             actual=({'status':'COMPLETED','terminal':True,'failed':False}
                     if record.get('terminal') and not record.get('failed') and record.get('state')=='COMPLETED'
-                    else check_job_status(job_id,work_dir=record.get('work_dir','')))
+                    else check_job_status(job_id,work_dir=record.get('work_dir',''),host=record.get('scheduler_host','')))
             if not actual.get('terminal') or actual.get('failed') or actual.get('status')!='COMPLETED':
                 raise ValueError('actual scheduler completion must be confirmed before output repair')
         base=artifact_base(node['contract'],self.main.config.project_root,self.root,node.get('result'))
@@ -3463,7 +3463,7 @@ class ParallelWorkflow:
             raise PermissionError('foreign completed job')
         actual = ({'status': 'COMPLETED', 'terminal': True, 'failed': False}
                   if job.get('terminal') and not job.get('failed') and job.get('state') == 'COMPLETED'
-                  else check_job_status(completed_job_id, work_dir=job.get('work_dir', '')))
+                  else check_job_status(completed_job_id, work_dir=job.get('work_dir', ''), host=job.get('scheduler_host', '')))
         if actual.get('status') != 'COMPLETED' or not actual.get('terminal') or actual.get('failed'):
             raise ValueError('original job must have confirmed successful completion')
         candidates = [n for version in self._line().get('plan_history', []) for n in version.get('steps', [])
@@ -5353,6 +5353,15 @@ class ParallelWorkflow:
         self._step(step_id, path_manifest=manifest, output_dir=manifest['result_dir'], output_files=manifest['output_files'])
         reason = tool_failure_reason(current['contract']['tool'],result)
         entry = RecoveryGate(path=self.root / 'recovery_state.json').snapshot().get(current.get('recovery_key'), {})
+        if obj.get('submitted') is True and obj.get('monitor_registered') is False:
+            message = 'Scheduler accepted the job, but its watch registration failed. Reconcile the receipt before retrying.'
+            self.store.update(self.workflow_id, step_id, token, {'status': 'uncertain', 'error': message})
+            self._step(step_id, status='uncertain', done=False)
+            self.store.pause(self.workflow_id, message, kind='reconciliation', step_id=step_id)
+            self._emit('worker_uncertain', {'step_id': step_id, 'requires_user': True,
+                'job_id': obj.get('job_id'), 'host': obj.get('host'), 'evidence_call': current.get('evidence_call')},
+                token + ':registration-conflict')
+            return
         if current['contract']['tool'] not in READ_ONLY and execution_deferred(result):
             # A stopped non-execution is not a completed empty-output node.
             # Never invent retry permission or an uncertain scheduler mutation
@@ -5419,7 +5428,7 @@ class ParallelWorkflow:
                     if previous.get('username') and (previous.get('username') != self.username or previous.get('conv_id') != self.conv_id):
                         raise ValueError('scheduler receipt conflicts with another conversation owner')
                     if not previous.get('username') or not previous.get('conv_id'):
-                        self.job_watch.register(jid, work_dir=obj.get('work_dir') or current['contract']['arguments'].get('job_work_dir', ''),
+                        self.job_watch.register(jid, **({'scheduler_host': obj['host']} if obj.get('host') else {}), work_dir=obj.get('work_dir') or current['contract']['arguments'].get('job_work_dir', ''),
                             username=self.username, conv_id=self.conv_id, agent_name=current['contract']['agent'], tool=current['contract']['tool'])
             status = 'waiting_prerequisite' if obj.get('chain_status') == 'waiting' else 'waiting_jobs'
             self.store.update(self.workflow_id, step_id, token, {'status': status, 'job_ids': entry.get('job_ids', [])})

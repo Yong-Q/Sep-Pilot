@@ -451,7 +451,7 @@ class Session:
             for j in jobs:
                 jid = j.get("job_id")
                 tool = j.get("tool", "?")
-                st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""))
+                st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""), host=j.get("scheduler_host", ""))
                 state = st.get("status", "UNKNOWN")
                 lines.append(f"  • {jid} [{tool}] → {state}")
         else:
@@ -485,7 +485,7 @@ class Session:
                 jid = j.get("job_id")
                 tool = j.get("tool", "?")
                 try:
-                    st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""))
+                    st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""), host=j.get("scheduler_host", ""))
                     state = st.get("status", "UNKNOWN")
                 except Exception:
                     state = "UNKNOWN"
@@ -3168,7 +3168,7 @@ class Session:
             # ② 只有尚未定格（可能还在跑）的作业才实时查询——这些是近期作业，
             #    squeue 还能查到，实时查询才有效。
             try:
-                st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""))
+                st = _slurm.check_job_status(jid, work_dir=j.get("work_dir", ""), host=j.get("scheduler_host", ""))
             except Exception as e:
                 running.append(f"{jid} (poll error: {e})")
                 continue

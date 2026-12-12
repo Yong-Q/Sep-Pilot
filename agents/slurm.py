@@ -166,13 +166,14 @@ def _record_submission_receipt(func):
                 work_dir = kwargs.get('work_dir') or (args[1] if len(args) > 1 else '')
                 try:
                     from .job_watch import get_watch
-                    get_watch().register(result['job_id'], work_dir=str(work_dir),
+                    get_watch().register(result['job_id'], work_dir=str(work_dir), scheduler_host=result.get('host', ''),
                                          username=context['username'], conv_id=context['conv_id'],
                                          agent_name=context.get('agent_name', ''), tool=context.get('tool_name', 'submit_job'))
                 except Exception as error:
                     # The scheduler DID accept the job. Do not turn a storage
                     # failure into a retryable "not submitted" receipt.
                     result['receipt_error'] = str(error)
+                    result['monitor_registered'] = False
         return result
     return submit
 
@@ -524,11 +525,7 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
         with open(runtime_path) as f:
             remote_cfg = json.load(f).get("remote_slurm", {})
 
-    # Local-first: jobs are normally submitted via local sbatch (this machine
-    # IS the SLURM login node). Only fall back to SSH (remote host) when the
-    # job is not found locally AND a host was explicitly given.
-    # NOTE: do NOT default host to remote_cfg host here — that caused false
-    # "job not found" failures for locally-submitted jobs (checked on gpu2).
+    # Query only the scheduler named on the receipt. Numeric IDs are cluster-local.
     queue_cmd = remote_cfg.get("queue_query_command", "squeue")
     acct_cmd = remote_cfg.get("accounting_command", "sacct")
 
@@ -537,21 +534,22 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
     node = ""
     pending_reason = ""
 
-    def _query_local(command_args: List[str]):
-        try:
-            proc = subprocess.run(command_args, capture_output=True, text=True, timeout=15)
-            return proc
-        except Exception:
-            return None
-
     def _query_remote(host_: str, remote_cmd: str):
         try:
             return subprocess.run(["ssh", host_, remote_cmd], capture_output=True, text=True, timeout=15)
         except Exception:
             return None
 
-    # 1) LOCAL squeue
-    proc = _query_local([queue_cmd, "-j", job_id, "-h", "-o", "%T|%M|%N|%R"])
+    def _query_scheduler(command_args: List[str]):
+        if host:
+            return _query_remote(host, shlex.join(command_args))
+        try:
+            return subprocess.run(command_args, capture_output=True, text=True, timeout=15)
+        except Exception:
+            return None
+
+    # 1) squeue
+    proc = _query_scheduler([queue_cmd, "-j", job_id, "-h", "-o", "%T|%M|%N|%R"])
     if proc and proc.returncode == 0 and proc.stdout.strip():
         fields = proc.stdout.strip().split("|")
         status = fields[0] if fields else "UNKNOWN"
@@ -559,20 +557,20 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
         node = fields[2] if len(fields) > 2 else ""
         pending_reason = fields[3] if len(fields) > 3 else ""
 
-    # 2) LOCAL sacct (terminal state for finished jobs)
+    # 2) sacct (terminal state for finished jobs)
     if status in ("", "UNKNOWN"):
-        proc = _query_local([acct_cmd, "-j", job_id, "--format=JobIDRaw,State,Elapsed,NodeList", "-P", "-n", "--noheader"])
+        proc = _query_scheduler([acct_cmd, "-j", job_id, "--format=JobIDRaw,State,Elapsed,NodeList", "-P", "-n", "--noheader"])
         if proc and proc.returncode == 0 and proc.stdout.strip():
             record = _accounting_record(proc.stdout, job_id)
             if record:
                 status, elapsed, node = record
 
-    # 2b) LOCAL scontrol — works even when sacct's accounting storage is
+    # 2b) scontrol — works even when sacct's accounting storage is
     #     disabled (the common case here: "Slurm accounting storage is
     #     disabled"). Gives the authoritative JobState + ExitCode.
     _scontrol_exit_code = ""
     if status in ("", "UNKNOWN"):
-        proc = _query_local(["scontrol", "show", "job", job_id])
+        proc = _query_scheduler(["scontrol", "show", "job", job_id])
         if proc and proc.returncode == 0 and proc.stdout.strip():
             _sc = proc.stdout
             import re as _re
@@ -610,26 +608,6 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
                     node = node or "local"
         except Exception:
             pass
-
-    # 3) REMOTE fallback — only if the job is NOT found locally AND the caller
-    #    explicitly asked for a remote host (e.g. remote_slurm workloads).
-    if status in ("", "UNKNOWN") and host:
-        # NOTE: ssh concatenates args into ONE remote shell command, so the format
-        # string with '|' MUST be quoted or the remote shell splits it into commands.
-        remote_cmd = f"{queue_cmd} -j {shlex.quote(job_id)} -h -o '%T|%M|%N'"
-        proc = _query_remote(host, remote_cmd)
-        if proc and proc.returncode == 0 and proc.stdout.strip():
-            fields = proc.stdout.strip().split("|")
-            status = fields[0] if fields else "UNKNOWN"
-            elapsed = fields[1] if len(fields) > 1 else ""
-            node = fields[2] if len(fields) > 2 else ""
-        if status in ("", "UNKNOWN"):
-            remote_cmd = f"{acct_cmd} -j {shlex.quote(job_id)} --format=JobIDRaw,State,Elapsed,NodeList -P -n --noheader"
-            proc = _query_remote(host, remote_cmd)
-            if proc and proc.returncode == 0 and proc.stdout.strip():
-                record = _accounting_record(proc.stdout, job_id)
-                if record:
-                    status, elapsed, node = record
 
     result_host = host if host else "local"
 
@@ -1020,7 +998,7 @@ def submit_and_wait(
         **slurm_kwargs,
     )
 
-    if not result.get("submitted"):
+    if not result.get("submitted") or result.get("monitor_registered") is False:
         return result
 
     job_id = result.get("job_id", "")
@@ -1141,12 +1119,14 @@ def submit_and_return(
 
     job_id = result.get("job_id", "")
     result["status"] = "SUBMITTED"
+    if result.get("monitor_registered") is False:
+        return result
 
     # Short post-submission check: catch instant terminal failures (bad command,
     # partition limit, node down). A real run won't finish in <4s.
     try:
         time.sleep(3)
-        st = check_job_status(job_id, work_dir=work_dir)
+        st = check_job_status(job_id, work_dir=work_dir, **({"host": result["host"]} if result.get("host") else {}))
         st_state = st.get("status", "")
         if st.get("failed") or (st.get("terminal") and st_state not in ("COMPLETED", "")):
             result["status"] = st_state or "FAILED"
@@ -2137,6 +2117,8 @@ def submit_gcmc_isotherm(
     if result.get("submitted"):
         result["geometry_proof"] = geometry
         result["status"] = "SUBMITTED"
+    if result.get("monitor_registered") is False:
+        return result
         result["work_dir"] = os.path.join(output_base, gas, f"{temperature}K", cif_name)
         result["note"] = (
             f"GCMC isotherm job submitted for {cif_name} + {gas} at {temperature}K. "
@@ -2390,6 +2372,8 @@ def submit_gcmc_batch(
     if result.get("submitted"):
         result.update(planned_workers=workers, work_items=len(jobs), threads_per_worker=1, geometry_proofs=geometry_proofs)
         result["status"] = "SUBMITTED"
+    if result.get("monitor_registered") is False:
+        return result
         result["work_dir"] = work_dir
         result["pairs"] = [{"cif": c, "gas": g} for _, c, g, *_ in jobs]
         result["note"] = (

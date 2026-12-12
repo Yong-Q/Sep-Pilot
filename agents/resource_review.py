@@ -293,6 +293,8 @@ def assess_job_resources(job_id):
     if owner.get('username') and (job.get('username'),job.get('conv_id')) != (owner['username'],owner.get('conv_id')):
         return {'error':'resource assessment requires a job owned by this user/session', 'read_only':True}
     if not re.fullmatch(r'\d+', job_id): return {'error':'scheduler job ID must be numeric', 'read_only':True}
+    if job.get('scheduler_host'):
+        return {'error': 'resource assessment requires inventory from the registered remote scheduler', 'read_only': True}
     result = subprocess.run(['scontrol','show','job',job_id,'-o'],capture_output=True,text=True,timeout=8)
     if result.returncode: return {'error':'scheduler job constraints unavailable', 'read_only':True}
     fields = dict(re.findall(r'(\w+)=(\S+)',result.stdout))

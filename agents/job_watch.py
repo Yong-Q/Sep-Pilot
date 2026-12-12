@@ -35,6 +35,14 @@ WATCH_FILE = str(Path(__file__).resolve().parents[1] / 'data' / 'state' / 'job_w
 LEGACY_WATCH_FILE = os.path.join(tempfile.gettempdir(), 'bimem_job_watch.json')
 
 
+def _validate_registration(previous, username, conv_id, scheduler_host):
+    for incoming, stored in ((username, previous.get("username")), (conv_id, previous.get("conv_id"))):
+        if incoming and stored and incoming != stored:
+            raise ValueError("scheduler receipt conflicts with the registered conversation owner")
+    if scheduler_host is not None and scheduler_host != previous.get("scheduler_host", ""):
+        raise ValueError("scheduler receipt conflicts with the registered scheduler")
+
+
 class JobWatch:
     def __init__(self, watch_file: str = WATCH_FILE):
         self._watch_file = watch_file
@@ -53,7 +61,8 @@ class JobWatch:
                  cif: str = "", temperature: float = 0.0, username: str = "",
                  conv_id: str = "", agent_name: str = "",
                  tool: str = "", n_retries: int = 0,
-                 output_dir: str = "", charged_cifs: Optional[list] = None) -> None:
+                 output_dir: str = "", charged_cifs: Optional[list] = None,
+                 scheduler_host: Optional[str] = None) -> None:
         """Track a submitted job. Auto-created on first register.
 
         output_dir / charged_cifs are the REAL product locations produced by
@@ -67,13 +76,10 @@ class JobWatch:
             return
         from .watch_context import get_context
         context = get_context()
-        if context.get('recovery_key') and context.get('recovery_path'):
-            from .recovery import RecoveryGate
-            RecoveryGate(path=context['recovery_path']).register_job(
-                context['recovery_key'], context['attempt_id'], job_id, str(work_dir))
         with self._lock:
             self._load()
             if job_id in self._jobs:
+                _validate_registration(self._jobs[job_id], username, conv_id, scheduler_host)
                 # Update metadata but keep first-seen time
                 self._jobs[job_id].update({
                     "work_dir": work_dir or self._jobs[job_id].get("work_dir", ""),
@@ -88,34 +94,38 @@ class JobWatch:
                     'recovery_key': context.get('recovery_key') or self._jobs[job_id].get('recovery_key', ''),
                     'attempt_id': context.get('attempt_id') or self._jobs[job_id].get('attempt_id', ''),
                 })
-                self._save()
-                return
-            self._jobs[job_id] = {
-                "job_id": job_id,
-                'recovery_key': context.get('recovery_key', ''), 'attempt_id': context.get('attempt_id', ''),
-                "work_dir": work_dir,
-                "output_dir": output_dir,
-                "charged_cifs": list(charged_cifs or []),
-                "gas": gas,
-                "cif": cif,
-                "temperature": temperature,
-                "username": username,
-                "conv_id": conv_id,
-                "agent_name": agent_name,
-                "tool": tool,
-                "n_retries": n_retries,
-                "state": "PENDING",
-                "last_state": "PENDING",
-                "submitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "terminal": False,
-                "failed": False,
-                "notified": False,
-                "diagnosis": None,
-                "diagnosed": False,
-                "diagnosed_at": "",
-            }
+            else:
+                self._jobs[job_id] = {
+                    "job_id": job_id,
+                    "scheduler_host": scheduler_host or "",
+                    'recovery_key': context.get('recovery_key', ''), 'attempt_id': context.get('attempt_id', ''),
+                    "work_dir": work_dir,
+                    "output_dir": output_dir,
+                    "charged_cifs": list(charged_cifs or []),
+                    "gas": gas,
+                    "cif": cif,
+                    "temperature": temperature,
+                    "username": username,
+                    "conv_id": conv_id,
+                    "agent_name": agent_name,
+                    "tool": tool,
+                    "n_retries": n_retries,
+                    "state": "PENDING",
+                    "last_state": "PENDING",
+                    "submitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "terminal": False,
+                    "failed": False,
+                    "notified": False,
+                    "diagnosis": None,
+                    "diagnosed": False,
+                    "diagnosed_at": "",
+                }
             self._save()
+        if context.get('recovery_key') and context.get('recovery_path'):
+            from .recovery import RecoveryGate
+            RecoveryGate(path=context['recovery_path']).register_job(
+                context['recovery_key'], context['attempt_id'], job_id, str(work_dir))
 
     def unregister(self, job_id: str) -> None:
         with self._lock:
@@ -154,7 +164,11 @@ class JobWatch:
             return {'job_id': job_id, 'cancelled': False, 'request_sent': False, 'blocked': True,
                     'message': '同一作业正在执行调度控制；保留运行租约，稍后核对。'}
         try:
-            host = host or rec.get('scheduler_host', '')
+            registered_host = rec.get('scheduler_host', '')
+            if host and host != registered_host:
+                return {'job_id': job_id, 'cancelled': False, 'request_sent': False,
+                        'error': 'requested host conflicts with the registered scheduler'}
+            host = registered_host
             if rec.get('cancel_request',{}).get('status')=='confirmed' and rec.get('terminal') and rec.get('state')=='CANCELLED':
                 return {'job_id':job_id,'cancelled':True,'request_sent':True,'scheduler_status':'CANCELLED',
                         'notified':False,'message':'原取消已由调度器确认；不重复发送。'}
@@ -404,13 +418,14 @@ class JobWatch:
         # check_job_status (job.done indicator, .err/run.log diagnosis,
         # zero-loading detection) — that's the minority, so the cost stays low.
         try:
-            batch = slurm.batch_fetch_states([r["job_id"] for r in jobs])
+            local_jobs = [r["job_id"] for r in jobs if not r.get("scheduler_host")]
+            batch = slurm.batch_fetch_states(local_jobs) if local_jobs else {}
         except Exception as e:
             print(f"  [JobWatch] batch state query failed: {e}", flush=True)
             batch = {}
         for rec in jobs:
             job_id = rec["job_id"]
-            hit = batch.get(job_id)
+            hit = None if rec.get("scheduler_host") else batch.get(job_id)
             requested_stop = bool(rec.get('cancelled_by_user') or
                                   (rec.get('cancel_request') or {}).get('status') in {'intent', 'sent', 'uncertain', 'confirmed'})
             if hit is not None and (not hit.get("failed") or
@@ -423,6 +438,8 @@ class JobWatch:
                 # that needs software-level diagnosis before notifying.
                 try:
                     options = {'cancellation_requested': True} if requested_stop else {}
+                    if rec.get('scheduler_host'):
+                        options['host'] = rec['scheduler_host']
                     st = slurm.check_job_status(job_id, work_dir=rec.get("work_dir", ""), **options)
                 except Exception as e:
                     print(f"  [JobWatch] poll error {job_id}: {e}", flush=True)
@@ -586,8 +603,21 @@ class JobWatch:
             baseline = getattr(self, '_baseline', {})
             for key, record in self._jobs.items():
                 previous = baseline.get(key)
+                if key in disk and previous != record:
+                    # Another worker can register after our _load and before this file lock.
+                    try:
+                        _validate_registration(disk[key], record.get('username'), record.get('conv_id'),
+                                               record.get('scheduler_host', ''))
+                    except ValueError:
+                        self._jobs[key] = disk[key]
+                        raise
                 if previous is None:
-                    disk[key] = record
+                    if key not in disk:
+                        disk[key] = record
+                    else:
+                        # Preserve the first receipt and any progress made since our read.
+                        for field, value in record.items():
+                            disk[key].setdefault(field, value)
                 elif previous != record:
                     current = disk.setdefault(key, {})
                     # Apply only locally changed fields, not stale snapshots of
@@ -641,6 +671,17 @@ class JobWatch:
                         with open(LEGACY_WATCH_FILE) as stream:
                             legacy = json.load(stream)
                         for key, value in legacy.items():
+                            if not isinstance(value, dict):
+                                continue
+                            if key in self._jobs:
+                                try:
+                                    _validate_registration(self._jobs[key], value.get('username'), value.get('conv_id'),
+                                                           value.get('scheduler_host', ''))
+                                except ValueError:
+                                    continue  # An imported record cannot transfer an existing receipt.
+                                value = {**self._jobs[key], **value}
+                                for field in ('username', 'conv_id'):
+                                    value[field] = self._jobs[key].get(field) or value.get(field, '')
                             if key not in self._jobs or str(value.get('updated_at', '')) >= str(self._jobs[key].get('updated_at', '')):
                                 self._jobs[key] = value
                     queued = {str(n.get("job_id")) for n in self._pending_notifications}

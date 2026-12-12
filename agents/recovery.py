@@ -305,7 +305,8 @@ class RecoveryGate:
             obj = result_object(result)
             # A result may conservatively veto acceptance/retry. It cannot use
             # this flag to grant execution, success or scheduler ownership.
-            uncertain = uncertain or obj.get('uncertain') is True or str(obj.get('status')or'').lower() in {'uncertain','submission_unknown'}
+            uncertain = (uncertain or obj.get('uncertain') is True or obj.get('monitor_registered') is False
+                         or str(obj.get('status')or'').lower() in {'uncertain','submission_unknown'})
             jobs = obj.get('job_ids') or ([obj['job_id']] if obj.get('job_id') else [])
             if obj.get('context'):
                 ctx = obj['context']
@@ -358,6 +359,8 @@ class RecoveryGate:
             for entry in data.values():
                 if entry.get('status') not in {'submitted', 'uncertain'}:
                     continue
+                if (entry.get('last_result') or {}).get('monitor_registered') is False:
+                    continue  # This receipt is not bound to the watcher sharing its numeric ID.
                 tracked = [by_id[jid] for jid in entry.get('job_ids', []) if jid in by_id]
                 if not tracked or len(tracked) != len(entry.get('job_ids', [])):
                     continue

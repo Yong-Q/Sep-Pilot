@@ -610,7 +610,7 @@ def _exec_gcmc_isotherm(p: Dict[str, Any]) -> Any:
             from .job_watch import get_watch
             ctx = get_context()
             get_watch().register(
-                result["job_id"],
+                result["job_id"], scheduler_host=result.get("host", ""),
                 work_dir=result.get("work_dir", ""),
                 gas=gas, cif=cif, temperature=T,
                 username=ctx.get("username", ""),
@@ -619,6 +619,7 @@ def _exec_gcmc_isotherm(p: Dict[str, Any]) -> Any:
                 tool="run_gcmc_isotherm",
             )
         except Exception as e:
+            result.update(monitor_registered=False, receipt_error=str(e))
             print(f"  [JobWatch] register failed: {e}", flush=True)
     return result
 
@@ -1271,7 +1272,7 @@ def _register_jobwatch(result: Dict[str, Any], tool: str = "") -> None:
         from .job_watch import get_watch
         ctx = get_context()
         get_watch().register(
-            result["job_id"],
+            result["job_id"], scheduler_host=result.get("host", ""),
             work_dir=result.get("work_dir", ""),
             output_dir=result.get("output_dir", ""),
             charged_cifs=result.get("charged_cifs", []),
@@ -1281,6 +1282,7 @@ def _register_jobwatch(result: Dict[str, Any], tool: str = "") -> None:
             tool=tool or "run_cdft",
         )
     except Exception as e:
+        result.update(monitor_registered=False, receipt_error=str(e))
         print(f"  [JobWatch] register failed: {e}", flush=True)
 
 
@@ -1883,7 +1885,11 @@ def _exec_check_job(p: Dict[str, Any]) -> Any:
     job_id = p.get("job_id", "")
     host = p.get("host", "")
     work_dir = p.get("work_dir", "")
-    return slurm.check_job_status(job_id, host=host, work_dir=work_dir)
+    from .job_watch import get_watch
+    record = get_watch().get(str(job_id)) or {}
+    if record and host and host != record.get('scheduler_host', ''):
+        return {'blocked': True, 'error': 'host conflicts with the registered scheduler'}
+    return slurm.check_job_status(job_id, host=record.get('scheduler_host', host), work_dir=work_dir)
 
 
 def _exec_list_my_jobs(p: Dict[str, Any]) -> Any:
@@ -1952,6 +1958,10 @@ def _exec_diagnose_job(p: Dict[str, Any]) -> Any:
     if context.get('username') and (record.get('username') != context['username']
             or record.get('conv_id') != context.get('conv_id')):
         return {'blocked': True, 'error': 'job does not belong to this user/conversation'}
+    if record:
+        if host and host != record.get('scheduler_host', ''):
+            return {'blocked': True, 'error': 'host conflicts with the registered scheduler'}
+        host = record.get('scheduler_host', '')
     if record.get('work_dir'):
         if work_dir and Path(work_dir).resolve() != Path(record['work_dir']).resolve():
             return {'blocked': True, 'error': 'diagnosis work_dir must match the owned job receipt'}
@@ -2125,7 +2135,7 @@ def _exec_submit_job(p: Dict[str, Any]) -> Any:
             from .job_watch import get_watch
             ctx = get_context()
             get_watch().register(
-                result["job_id"],
+                result["job_id"], scheduler_host=result.get("host", ""),
                 work_dir=work_dir,
                 username=ctx.get("username", ""),
                 conv_id=ctx.get("conv_id", ""),
@@ -2133,6 +2143,7 @@ def _exec_submit_job(p: Dict[str, Any]) -> Any:
                 tool="submit_job",
             )
         except Exception as e:
+            result.update(monitor_registered=False, receipt_error=str(e))
             print(f"  [JobWatch] register failed: {e}", flush=True)
     return result
 
@@ -2746,7 +2757,7 @@ def _exec_inspect_run(p: Dict[str, Any]) -> Any:
                     result = {key: record[key] for key in ('job_id', 'state', 'terminal', 'failed', 'work_dir') if key in record}
                     result['source'] = 'owned_job_watch_receipt'
                 else:
-                    result = slurm.check_job_status(job_id, work_dir=work_dir)
+                    result = slurm.check_job_status(job_id, work_dir=work_dir, host=record.get("scheduler_host", ""))
                 result['md_native'] = inspect_md_run(work_dir)
                 return result
             if record.get('tool') == 'run_string_tst':
@@ -2768,7 +2779,7 @@ def _exec_inspect_run(p: Dict[str, Any]) -> Any:
                     and set(map(str, entry.get('job_ids') or [])) == {job_id})
                 arguments = (entry.get('params') or {}) if bound else {}
                 receipt = (entry.get('last_result') or {}) if bound else {}
-                result = slurm.check_job_status(job_id, work_dir=work_dir)
+                result = slurm.check_job_status(job_id, work_dir=work_dir, host=record.get("scheduler_host", ""))
                 if (str(result.get('status') or result.get('state') or '').upper() == 'UNKNOWN'
                         and record.get('terminal') is True):
                     result = {key: record[key] for key in ('job_id', 'state', 'terminal', 'failed', 'work_dir') if key in record}
@@ -2778,7 +2789,7 @@ def _exec_inspect_run(p: Dict[str, Any]) -> Any:
                     gas=arguments.get('gas') or record.get('gas'), approved_walltime=arguments.get('walltime'),
                     approved_walltime_source='owned_dispatch_ledger' if bound else None, scheduler=result)
                 return result
-            return slurm.check_job_status(job_id, work_dir=p.get("work_dir", ""))
+            return slurm.check_job_status(job_id, work_dir=p.get("work_dir", ""), host=record.get("scheduler_host", ""))
         from bimem_agent.result_inspector import inspect_run
         return inspect_run(run_id, project=p.get("project"))
     except Exception as e:
