@@ -250,7 +250,7 @@ def _publish_data_outputs(fd,out,observed,declared,audits):
             for item,_ in checked],publication
 
 
-def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeout_seconds=30,guidance_files=None,input_files=None,_mode='plot',_declared_outputs=None,_owner=None,_producer=None,_online=False,_proxy_port=None,_direct=False,_allow_local=False):
+def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeout_seconds=30,guidance_files=None,input_files=None,_mode='plot',_declared_outputs=None,_owner=None,_producer=None,_online=False,_proxy_port=None,_direct=False,_allow_local=None):
     """A new immutable attempt per call; repair code by selecting a NEW output_dir.
 
     Script reads /inputs/tableN.csv and /inputs/audit.json, writes 1..8 PNG files
@@ -258,6 +258,8 @@ def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeo
     read-only; exact script, snapshots, logs, hashes retained even on failure.
     """
     root=Path(os.path.abspath(owned_root));out=Path(os.path.abspath(output_dir))
+    if _allow_local is None:
+        _allow_local = os.environ.get('BIMEM_SANDBOX_ALLOW_LOCAL') == '1'
     if _mode not in {'plot','data'}:raise ValueError('unsupported sandbox mode')
     if (type(_online)is not bool or type(_direct)is not bool or type(_allow_local)is not bool
             or (_online and _mode!='data') or (_direct and not _online)):

@@ -211,3 +211,15 @@ def test_full_compiler_keeps_bound_required_scalar_deferred(tmp_path):
  compiled=compile_workflow_changes(changes,_build_default_registry(),tmp_path,root)
  node=next(item['node']for item in compiled.changes if item['step_id']=='convert')
  assert 'value' not in node['arguments'] and node['input_bindings']['value']['json_pointer']=='/mean'
+
+
+def test_local_sandbox_uses_operator_setting_without_slurm(tmp_path, monkeypatch):
+    monkeypatch.delenv('SLURM_JOB_ID', raising=False)
+    monkeypatch.delenv('BIMEM_SANDBOX_ALLOW_LOCAL', raising=False)
+    root, source = owned(tmp_path)
+    blocked = run(root, source, SCRIPT, DECL, name='disabled')
+    assert blocked['status'] == 'sandbox_unavailable'
+    monkeypatch.setenv('BIMEM_SANDBOX_ALLOW_LOCAL', '1')
+    enabled = run(root, source, SCRIPT, DECL, name='enabled')
+    assert enabled['ok'] and enabled['sandbox']['os_isolated']
+    assert not enabled['sandbox']['network']
