@@ -17,6 +17,27 @@ This development branch starts from `797fe56`. The following cases describe the 
 
 The live scientific probes use small synthetic inputs. Timing values describe individual runs on the test system. Local dispatch, model time, scheduler wait and result collection are distinct measurements.
 
+## Slurm workflow lifecycle
+
+The workflow binds a submitted job to its owner, scheduler and node. It advances dependent nodes after completion and result validation. Uncertain submissions and failed attempts retain their evidence for reconciliation or repair.
+
+```mermaid
+flowchart TD
+    A["User approves the plan"] --> B["Coordinator saves the handoff and plan revision"]
+    B --> C["Executor claims an eligible DAG node"]
+    C --> D["Submit the job to Slurm"]
+    D -->|Job ID received| E["JobWatch monitors the registered job"]
+    D -->|Submission acknowledgement uncertain| F["Retain the script and reconcile the original submission"]
+    F -->|Original job identified| E
+    E -->|Pending or running| E
+    E -->|Scheduler confirms requested cancellation| G["Preserve existing outputs and record the cancellation"]
+    E -->|Failure or time limit| H["Send failure evidence for diagnosis and repair"]
+    E -->|Completion confirmed| I["Collect and validate job-scoped outputs"]
+    I -->|Validation failed| H
+    I -->|Validation passed| J["Release ready downstream nodes"]
+    J --> K["Analyze results and deliver requested figures or reports"]
+```
+
 ## Scheduler and recovery checks
 
 | Symptom | Change | Verification |

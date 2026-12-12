@@ -14,7 +14,7 @@ Sep-Pilot brings conversations, task graphs, and computational tools together in
 
 ![SEP-PILOT agent collaboration architecture](docs/architecture-overview.png)
 
-The diagram shows the principal roles and data flow. A conversation does not necessarily use every role or submit a cluster job.
+The diagram shows the principal roles and data flow. The lifecycle diagram shows how a Slurm node advances from dispatch through monitoring and result verification. [Slurm workflow lifecycle](docs/autonomous-science-validation.md#slurm-workflow-lifecycle)
 
 ## Features
 
@@ -42,7 +42,7 @@ The following starts a local development environment. Configure the model servic
 ### Backend
 
 ```bash
-git clone --branch autonomous-science-20261212 https://github.com/Yong-Q/Sep-Pilot.git
+git clone https://github.com/Yong-Q/Sep-Pilot.git
 cd Sep-Pilot
 python -m venv .venv
 source .venv/bin/activate
