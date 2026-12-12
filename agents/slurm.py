@@ -13,6 +13,7 @@ import subprocess
 import textwrap
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -175,6 +176,20 @@ def _record_submission_receipt(func):
         return result
     return submit
 
+def _write_submission_script(work_dir: str, script_content: str) -> str:
+    """Give each submission a stable script path until Slurm copies its bytes."""
+    directory = Path(work_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "submit.sh"
+    while True:
+        try:
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(script_content)
+            return str(path)
+        except FileExistsError:
+            path = directory / f"submit-{uuid.uuid4().hex}.sh"
+
+
 @_record_submission_receipt
 def submit_sbatch_local(script_content: str, work_dir: str) -> Dict[str, Any]:
     """Submit a SLURM job locally via sbatch."""
@@ -182,11 +197,7 @@ def submit_sbatch_local(script_content: str, work_dir: str) -> Dict[str, Any]:
     from .watch_context import get_context
     flags = submission_flags(script_content, reviewed_allocation=get_context().get('resource_allocation'))
     scoped = any(flag.startswith(('--mem=', '--mem-per-cpu=')) for flag in flags)
-    script_path = os.path.join(work_dir, "submit.sh")
-    os.makedirs(work_dir, exist_ok=True)
-
-    with open(script_path, "w") as f:
-        f.write(script_content)
+    script_path = _write_submission_script(work_dir, script_content)
     os.chmod(script_path, 0o755)
 
     try:
@@ -242,11 +253,7 @@ def submit_sbatch_remote(
     from .watch_context import get_context
     flags = submission_flags(script_content, reviewed_allocation=get_context().get('resource_allocation'))
     scoped = any(flag.startswith(('--mem=', '--mem-per-cpu=')) for flag in flags)
-    script_path = os.path.join(work_dir, "submit.sh")
-    os.makedirs(work_dir, exist_ok=True)
-
-    with open(script_path, "w") as f:
-        f.write(script_content)
+    script_path = _write_submission_script(work_dir, script_content)
 
     try:
         result = subprocess.run(

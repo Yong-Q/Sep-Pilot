@@ -18,3 +18,24 @@ def test_done_marker_matches_whole_job_id(tmp_path, monkeypatch, marker, expecte
         returncode=0, stdout="", stderr=""))
     (tmp_path / "job.done").write_text(marker + "\n")
     assert slurm.check_job_status("123", work_dir=str(tmp_path))["status"] == expected
+
+
+def test_concurrent_submissions_pass_distinct_immutable_scripts(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Barrier
+    import agents.placement_budget as budget
+
+    monkeypatch.setattr(budget, 'submission_flags', lambda *args, **kwargs: [])
+    scripts = [f"#!/bin/sh\necho {i}\n" for i in range(5)]
+    barrier = Barrier(len(scripts))
+    def scheduler(argv, **kwargs):
+        barrier.wait(3)
+        script = Path(argv[-1]).read_text()
+        job = scripts.index(script) + 1
+        return SimpleNamespace(returncode=0, stdout=f"Submitted batch job {job}", stderr="")
+    monkeypatch.setattr(slurm.subprocess, 'run', scheduler)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        receipts = list(pool.map(lambda script: slurm.submit_sbatch_local(script, str(tmp_path)), scripts))
+    assert [r['job_id'] for r in receipts] == list(map(str, range(1, 6)))
+    assert [Path(r['script']).read_text() for r in receipts] == scripts
