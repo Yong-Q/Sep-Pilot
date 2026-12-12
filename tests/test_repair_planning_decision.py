@@ -93,3 +93,28 @@ def test_stale_patch_handoff_is_never_replayed(queued_patch, mutation):
     if mutation=='review': event.update(kind='supervisor_review',payload={**event['payload'],'parent_event_id':'id'})
     with pytest.raises(StaleRepairHandoff):
         patch_handoff_view(actor,event)
+
+
+def test_patch_resume_does_not_inherit_previous_user_turn(queued_patch, monkeypatch):
+    from agents.config import AgentConfig
+    from agents.control_policy import require_user_control_source
+    from agents.session import Session
+    from agents.watch_context import get_context
+
+    view, state, event = queued_patch
+    session = Session(config=AgentConfig(api_key='test'))
+    session._runtime_snapshot = view._runtime_snapshot
+    session.goal_contract.execution_authorized = True
+    state['goal_contract'] = session.goal_contract.to_dict()
+    session._set_control_source('Earlier approval for a different operation')
+    session._operations_authority = {'stale': True}
+
+    def receive(_):
+        assert session._control_source['turn_id'] == event['event_id']
+        with pytest.raises(PermissionError):
+            require_user_control_source(session._control_source, get_context())
+        assert session._operations_authority is None
+        return 'Ready for controller and user review'
+
+    monkeypatch.setattr(session, '_execute_loop', receive)
+    assert session.resume_lifecycle_event(event) == 'Ready for controller and user review'

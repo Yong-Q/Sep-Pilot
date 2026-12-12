@@ -1890,7 +1890,10 @@ class Session:
         event = patch_handoff_view(self, event)
         from .metadata_recovery import orient_metadata_event
         metadata_orientation=orient_metadata_event(self,event)
-        if metadata_orientation:
+        # A native repair recommendation is a new background turn. A Session
+        # reused after a user interaction must not retain that user's grant.
+        repair_notice = (event.get('payload') or {}).get('failure_recovery') or {}
+        if metadata_orientation or repair_notice.get('stage') == 'patch':
             from .watch_context import get_context
             owner=get_context()
             self._control_source={'origin':'lifecycle','turn_id':event['event_id'],
