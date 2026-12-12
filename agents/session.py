@@ -6597,7 +6597,8 @@ class Session:
     
     def run_until_complete(self, user_message: str, agent: Agent | None = None, max_rounds: int = 45, verbose: bool = True) -> str:
         """一次性跑完（自动模式）。"""
-        self.current_agent = agent
+        from .defns import ORCHESTRATOR
+        self.current_agent = agent or ORCHESTRATOR
         self.messages = [{"role": "user", "content": user_message}]
         self.task_complete = False
         self.context = {}

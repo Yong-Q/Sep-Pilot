@@ -144,3 +144,10 @@ def test_configured_cli_model_reaches_transport(tmp_path, monkeypatch):
     session.messages = [{"role": "user", "content": "status"}]
     session._call_api(Agent(name="analyst", functions=[]))
     assert observed == ["alternate-model"]
+
+
+def test_one_shot_session_starts_with_coordinator(monkeypatch, tmp_path):
+    from agents.defns import ORCHESTRATOR
+    session = Session(config=AgentConfig(project_root=tmp_path, api_key="fixture"))
+    monkeypatch.setattr(session, "_execute_loop", lambda agent, max_rounds: agent)
+    assert session.run_until_complete("What is one volt?", verbose=False) is ORCHESTRATOR
