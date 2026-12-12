@@ -3330,6 +3330,7 @@ class Session:
             self._emit_lifecycle_event('tool_failed', {
                 'tool': fname, 'error': ferr, 'category': _failure_category,
                 'branch_id': _error_branch_id, 'requires_user': False, 'main_already_handling': True,
+                'first_missing_file_read': fname == 'read_file' and n == 1 and ferr.startswith('File not found:'),
             })
 
             # Live feedback for the frontend

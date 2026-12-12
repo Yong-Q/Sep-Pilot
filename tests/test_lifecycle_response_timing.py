@@ -106,3 +106,27 @@ def test_real_dispatcher_resumes_main_while_supervisor_model_is_still_waiting(tm
                 await asyncio.gather(*list(api._lifecycle_tasks))
     asyncio.run(scenario())
     assert store.snapshot()["events"][event_id]["supervisor"] == "delivered"
+
+def test_first_missing_path_stays_with_active_caller(tmp_path, monkeypatch):
+    import api
+    from agents.defns import ORCHESTRATOR
+
+    session = Session(config=AgentConfig(api_key='test', project_root=tmp_path))
+    session.current_agent = ORCHESTRATOR
+    store = session._lifecycle_store = LifecycleStore(tmp_path / 'events.json')
+    conv = SimpleNamespace(session=session, is_processing=True)
+    captured = []
+    monkeypatch.setattr(session, '_emit_lifecycle_event', lambda kind, data: captured.append((kind, data)))
+    monkeypatch.setattr(api, '_ensure_supervisor', lambda *_: pytest.fail('unexpected duplicate lookup'))
+    for index in range(2):
+        call = f'call{index}'
+        content = '{"error": "File not found: /sample/missing.csv"}'
+        session.memory.record_tool_call('lead-orchestrator', 'read_file', {'path': '/sample/missing.csv'}, content, failed=True)
+        session._handle_failures([{'type': 'tool_result', 'tool_use_id': call, 'content': content}],
+                                 [{'type': 'tool_use', 'id': call, 'name': 'read_file'}], 'lead-orchestrator')
+        kind, payload = captured[-1]
+        assert kind == 'tool_failed' and payload['first_missing_file_read'] is (index == 0)
+        if index == 0:
+            event_id = store.emit(kind, payload)
+            asyncio.run(api._supervise_lifecycle_event(conv, store.snapshot()['events'][event_id]))
+            assert store.snapshot()['events'][event_id]['supervisor_receipt']['delivery_owner'] == 'current_agent'

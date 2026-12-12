@@ -3121,7 +3121,17 @@ def _review_resources_locked(conv, request, root, reviewed_goal):
 
 async def _supervise_lifecycle_event(conv, event):
     store = conv.session._lifecycle_store
-    recovery = event.get('payload', {}).get('failure_recovery') or {}
+    payload = event.get('payload', {})
+    # The caller already has the missing-path receipt and can inspect its
+    # directory. A second model reading the same missing file delays recovery.
+    if (event.get('kind') == 'tool_failed' and payload.get('first_missing_file_read')
+            and payload.get('main_already_handling') and conv.is_processing):
+        await _durable_io(store.receipt, event['event_id'], 'supervisor', 'delivered', {
+            'next_action': 'diagnose_and_fix', 'reason': 'Current caller is resolving its first missing file.',
+            'evidence_refs': [event['event_id']], 'delivery_owner': 'current_agent',
+        })
+        return
+    recovery = payload.get('failure_recovery') or {}
     if event.get('kind') == 'worker_failure_recovery' and recovery.get('stage') in {'diagnosis', 'repair'}:
         # A pending scientific question must not suppress read-only diagnosis.
         # Do not issue a provisional main-chat receipt: the diagnostic stage
