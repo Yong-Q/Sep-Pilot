@@ -357,18 +357,21 @@ def login_user(username: str, password: str) -> dict:
 def migrate_auth_storage() -> dict:
     """Idempotently harden legacy password/token files and their permissions."""
     migrated_passwords = migrated_tokens = 0
+    changed_avatar = False
     with _file_guard(USER_DB, exclusive=True):
         users = _read_json_unlocked(USER_DB)
         for entry in users.values():
             if not isinstance(entry, dict): continue
             if entry.get("avatar_id") not in AVATAR_IDS:
                 entry["avatar_id"] = secrets.choice(AVATAR_IDS)
+                changed_avatar = True
             stored = entry.get("password_hash") or entry.get("password", "")
             if stored and not stored.startswith(("bcrypt$", "bcrypt-sha256$")):
                 entry["password_hash"] = _harden_legacy_password(stored)
                 entry.pop("password", None)
                 migrated_passwords += 1
-        _atomic_write_json_unlocked(USER_DB, users)
+        if changed_avatar or migrated_passwords or not USER_DB.exists():
+            _atomic_write_json_unlocked(USER_DB, users)
     with _file_guard(TOKEN_DB, exclusive=True):
         raw = _read_json_unlocked(TOKEN_DB)
         normalized = {}
@@ -379,9 +382,11 @@ def migrate_auth_storage() -> dict:
                 migrated_tokens += 1
             elif isinstance(value, dict) and value.get("username") and float(value.get("expires_at", 0) or 0) > now:
                 normalized[key if key.startswith("sha256:") else _token_digest(key)] = value
-        _atomic_write_json_unlocked(TOKEN_DB, normalized)
+        if normalized != raw or not TOKEN_DB.exists():
+            _atomic_write_json_unlocked(TOKEN_DB, normalized)
     for path in (USER_DB, TOKEN_DB, CONVERSATION_LOG):
-        if path.exists(): os.chmod(path, 0o600)
+        if path.exists() and path.stat().st_mode & 0o777 != 0o600:
+            os.chmod(path, 0o600)
     return {"passwords": migrated_passwords, "tokens": migrated_tokens}
 
 

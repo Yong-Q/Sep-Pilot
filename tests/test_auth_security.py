@@ -77,3 +77,12 @@ def test_custom_model_key_is_encrypted_and_user_scoped(monkeypatch, tmp_path):
         "alice-secret-key", "https://models.example/v1", "research-model", True)
     assert (bob.api_key, bob.model, bob.force_model_override) == ("platform-key", "platform-model", False)
     assert stat.S_IMODE(auth.CREDENTIAL_KEY_FILE.stat().st_mode) == 0o600
+
+def test_restart_preserves_already_migrated_storage(monkeypatch, tmp_path):
+    isolate(monkeypatch, tmp_path)
+    auth.USER_DB.write_text(json.dumps({'fixture': {'avatar_id': auth.AVATAR_IDS[0], 'conversations': ['prior work']}}))
+    auth.TOKEN_DB.write_text('{}')
+    before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (auth.USER_DB, auth.TOKEN_DB)]
+    assert auth.migrate_auth_storage() == {'passwords': 0, 'tokens': 0}
+    assert [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (auth.USER_DB, auth.TOKEN_DB)] == before
+    assert auth.USER_DB.stat().st_mode & 0o777 == 0o600
