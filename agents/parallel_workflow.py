@@ -937,6 +937,9 @@ class WorkflowStore:
             old = workflows.get(workflow_id, {})
             if old and (old['username'] != username or old['conv_id'] != conv_id):
                 raise PermissionError('workflow belongs to a different user/session')
+            if old and (goal['approved_plan_version'] < old['plan_version']
+                        or goal['version'] < old['goal_contract']['version']):
+                raise ValueError('stale workflow activation; refresh the current approved plan')
             if pause_control is not None and pause_control != {
                     'paused': bool(old.get('user_paused')), 'revision': old.get('user_pause_revision', 0)}:
                 raise ValueError('user pause changed during activation checks')
@@ -1534,8 +1537,16 @@ class WorkflowStore:
                 workflow.pop('pause_reason', None)
             return True
 
-    def claim(self, workflow_id, step_id, *, control_valid=None):
+    @staticmethod
+    def dispatch_revision(workflow):
+        return (workflow.get('plan_version'), workflow.get('goal_contract', {}).get('version'),
+                workflow.get('user_pause_revision', 0))
+
+    def claim(self, workflow_id, step_id, expected_versions=None, *, control_valid=None):
         with json_transaction(self.path) as data:
+            workflow = data.get('workflows', {}).get(workflow_id, {})
+            if expected_versions is not None and self.dispatch_revision(workflow) != expected_versions:
+                return None
             return self._claim_locked(data, workflow_id, step_id, control_valid=control_valid)
 
     def _claim_locked(self, data, workflow_id, step_id, *, control_valid=None):
@@ -5814,7 +5825,7 @@ class ParallelWorkflow:
                 if len(self.futures) >= self.max_workers: break
                 if control_valid is not None and not control_valid(): break
                 options = {'control_valid': control_valid} if control_valid is not None else {}
-                ticket = self.store.claim(self.workflow_id, step_id, **options)
+                ticket = self.store.claim(self.workflow_id, step_id, self.store.dispatch_revision(state), **options)
                 if ticket: self.futures[step_id] = self.pool.submit(self._worker, step_id, ticket)
 
     def dispatch_user_report_only(self,step_id,*,control_valid,proof,packet,ticket):
