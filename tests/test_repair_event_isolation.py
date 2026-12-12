@@ -90,3 +90,17 @@ def test_same_incident_concurrent_claim_has_exactly_one_owner(tmp_path):
             machine.run_repair(actor(), 'incident-one', 4, checkpoint_path=root / 'other.json', stage_runner=runner)
         release.set(); assert future.result(timeout=10)['retry_granted'] is False
     assert store.snapshot('workflow')['failure_recovery']['incidents']['incident-two']['phase'] == 'repair_required'
+
+
+def test_legacy_incident_without_failed_call_proof_only_runs_planning(tmp_path):
+    machine, store, actor, root = setup(tmp_path)
+
+    def planner(event):
+        assert "failed_call" not in event["payload"]
+        return {"status": "proposed", "proposal": {"request": "Retry the failed job"}}
+
+    result = machine.run_repair(actor(), "incident-one", 4,
+                                checkpoint_path=root / "one.json", stage_runner=planner)
+    assert result["phase"] == "blocked"
+    assert not result["retry_granted"]
+    assert store.snapshot("workflow")["nodes"]["one"]["status"] == "failed"

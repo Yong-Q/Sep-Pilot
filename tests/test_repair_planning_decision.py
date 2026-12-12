@@ -78,7 +78,7 @@ def test_patch_handoff_rehydrates_persisted_proposal_without_changing_mailbox(qu
     assert 'repair_handoff' not in state['outbox']['id']['payload']
 
 
-@pytest.mark.parametrize('mutation',['owner','token','epoch','evidence','pause','plan','phase','review'])
+@pytest.mark.parametrize('mutation',['owner','token','epoch','evidence','missing_call_id','pause','plan','phase','review'])
 def test_stale_patch_handoff_is_never_replayed(queued_patch, mutation):
     from agents.failure_recovery import StaleRepairHandoff, patch_handoff_view
     actor,state,event=queued_patch
@@ -87,6 +87,7 @@ def test_stale_patch_handoff_is_never_replayed(queued_patch, mutation):
     if mutation=='token': state['nodes']['analyze']['token']='other'
     if mutation=='epoch': incident['epoch']='old'
     if mutation=='evidence': incident['repair_plan']['evidence'][0]['call_id']='other'
+    if mutation=='missing_call_id': incident['repair_plan']['evidence']=[{}]
     if mutation=='pause': state['user_paused']=True
     if mutation=='plan': state['plan_version']=2
     if mutation=='phase': incident['phase']='blocked'

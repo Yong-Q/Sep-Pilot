@@ -149,7 +149,11 @@ def patch_handoff_view(session, event):
         raise StaleRepairHandoff('repair handoff is stale or differs from its native event')
     plan = incident.get('repair_plan') or {}
     proposal = plan.get('proposal') or {}
-    evidence_ids = [r['call_id'] for r in plan.get('evidence', [])]
+    evidence = plan.get('evidence')
+    if not isinstance(evidence, list) or any(not isinstance(r, dict)
+            or not isinstance(r.get('call_id'), str) or not r['call_id'] for r in evidence):
+        raise StaleRepairHandoff('repair handoff lacks bound evidence call IDs')
+    evidence_ids = [r['call_id'] for r in evidence]
     if (plan.get('planning_only') is not True or plan.get('retry_granted') is not False
             or proposal.get('target_role') != 'patcher' or not isinstance(proposal.get('request'), str)
             or not 0 < len(proposal['request']) <= 6000 or not evidence_ids
@@ -518,14 +522,18 @@ class FailureRecovery:
             node=state['nodes'][incident['step_id']]
             # Point the planner directly to the failed call. The diagnosis
             # evidence alone describes the runtime, not the task's error.
-            event['payload']['failed_call']={
-                'tool': node['contract']['tool'],
-                'call_id': incident['evidence']['call_id'],
-                'evidence_path': incident['evidence']['evidence_path'],
-                'sha256': incident['evidence']['call_sha256'],
-            }
+            # Older incidents may only carry a checkpoint digest, or no locator.
+            # Fresh, witnessed planner reads still gate any patch handoff below.
+            proof = incident.get('evidence')
+            if isinstance(proof, dict) and all(isinstance(proof.get(key), str) and proof[key]
+                    for key in ('call_id', 'evidence_path', 'call_sha256')):
+                event['payload']['failed_call'] = {
+                    'tool': node['contract']['tool'], 'call_id': proof['call_id'],
+                    'evidence_path': proof['evidence_path'], 'sha256': proof['call_sha256'],
+                }
             result=result_object(node.get('result'))
-            if node['contract']['tool'] == 'run_analysis_sandbox' and isinstance(result, dict):
+            if ('failed_call' in event['payload'] and node['contract']['tool'] == 'run_analysis_sandbox'
+                    and isinstance(result, dict)):
                 output_dir = result.get('output_dir')
                 if isinstance(output_dir, str) and Path(output_dir).is_absolute():
                     files = _OwnedFiles(rt.root, self.owner)
