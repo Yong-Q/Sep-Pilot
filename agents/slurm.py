@@ -179,7 +179,8 @@ def _record_submission_receipt(func):
 def _write_submission_script(work_dir: str, script_content: str) -> str:
     """Give each submission a stable script path until Slurm copies its bytes."""
     directory = Path(work_dir)
-    directory.mkdir(parents=True, exist_ok=True)
+    # Slurm opens stdout/stderr before it runs the script's own mkdir.
+    (directory / "logs").mkdir(parents=True, exist_ok=True)
     path = directory / "submit.sh"
     while True:
         try:
@@ -188,6 +189,17 @@ def _write_submission_script(work_dir: str, script_content: str) -> str:
             return str(path)
         except FileExistsError:
             path = directory / f"submit-{uuid.uuid4().hex}.sh"
+
+
+def _unconfirmed_submission(script_path: str, host: str = "") -> Dict[str, Any]:
+    return {
+        "submitted": None,
+        "status": "submission_unknown",
+        "uncertain": True,
+        "script": script_path,
+        "host": host,
+        "error": "Timed out waiting for the sbatch receipt. Check the scheduler before resubmitting.",
+    }
 
 
 @_record_submission_receipt
@@ -226,7 +238,7 @@ def submit_sbatch_local(script_content: str, work_dir: str) -> Dict[str, Any]:
             "script": script_path,
         }
     except subprocess.TimeoutExpired:
-        return {"submitted": False, "error": "sbatch timeout"}
+        return _unconfirmed_submission(script_path)
 
 
 @_record_submission_receipt
@@ -279,6 +291,8 @@ def submit_sbatch_remote(
             "stderr": result.stderr.strip(),
             "returncode": result.returncode,
         }
+    except subprocess.TimeoutExpired:
+        return _unconfirmed_submission(script_path, host)
     except Exception as e:
         return {"submitted": False, "error": str(e), "script": script_path}
 
@@ -328,7 +342,7 @@ def submit_job(
 
     # auto mode
     result = submit_sbatch_local(script, work_dir)
-    if result.get("submitted"):
+    if result.get("submitted") or result.get("uncertain"):
         return result
     return submit_sbatch_remote(script, work_dir, host=host)
 
@@ -1109,6 +1123,8 @@ def submit_and_return(
         task_type=task_type,  # 传递task_type给render_sbatch_script
         **slurm_kwargs,
     )
+    if result.get("uncertain"):
+        return result
     if not result.get("submitted"):
         result["failed"] = True
         result["status"] = "REJECTED"
