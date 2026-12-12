@@ -18,7 +18,7 @@ def test_each_subscriber_receives_change_that_arrived_during_initial_read(monkey
             interrupt_requested=False, conv_id=key) for key in revisions}
         monkeypatch.setattr(api.session_manager, "get_user", lambda user:
                             SimpleNamespace(get_conversation=conversations.get))
-        def wait(*args):
+        async def wait(*args):
             raise AssertionError("missed update: asked to wait instead of refreshing")
         monkeypatch.setattr(api, "_workflow_events", SimpleNamespace(
             revision=lambda user, cid: revisions[cid], wait=wait))
