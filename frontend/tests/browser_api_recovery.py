@@ -52,7 +52,11 @@ def main():
         assert isolated.parent.parent == ROOT / 'reports' and isolated.name == 'isolated'
     else:
         isolated.mkdir()
-    copied = [ROOT / 'api.py', ROOT / 'auth.py'] + sorted((ROOT / 'agents').glob('*.py'))
+    copied = [ROOT / 'api.py', ROOT / 'auth.py', ROOT / 'schemas.py']
+    for package in ('agents', 'bimem_agent'):
+        copied.extend(sorted((ROOT / package).glob('*.py')))
+    skills = ROOT / '.claude/skills'
+    copied.extend(sorted(path for path in skills.rglob('*') if path.is_file()))
     sources = {}
     for source in copied:
         relative = source.relative_to(ROOT); target = isolated / relative
@@ -140,11 +144,11 @@ def main():
     calls = []
     original_call = Session._call_api
     started = time.monotonic()
-    def observed_call(self, agent):
+    def observed_call(self, agent, **kwargs):
         if len(calls) >= 12 or time.monotonic() - started > args.timeout:
             raise ExecutionBudgetExceeded('UI integration acceptance budget reached')
         calls.append(agent.name); record('model_start', agent=agent.name, call=len(calls))
-        response = original_call(self, agent)
+        response = original_call(self, agent, **kwargs)
         record('model_finish', agent=agent.name, call=len(calls))
         return response
     Session._call_api = observed_call
@@ -206,6 +210,8 @@ def main():
             while time.monotonic()<deadline:
                 user = api.session_manager.get_user('ui_protocol_test')
                 conv = user.get_current_conversation()
+                if conv.current_uid and not conv.is_processing and conv.current_answer.startswith('处理请求时出错'):
+                    raise AssertionError(conv.current_answer)
                 if conv.session and conv.current_uid and not conv.is_processing and conv.current_answer:
                     pending = conv.session._pending_user_interaction or {}
                     if (args.allow_one_ui_approval and ui_approvals == 0
