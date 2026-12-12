@@ -50,3 +50,28 @@ def test_each_subscriber_receives_change_that_arrived_during_initial_read(monkey
         release.set()
         await asyncio.wait_for(asyncio.gather(*subscribers), 2)
     asyncio.run(scenario())
+
+
+def test_idle_streams_leave_executor_available_and_wake_only_the_owner():
+    from concurrent.futures import ThreadPoolExecutor
+    async def scenario():
+        broker = api._ScopedEventBroker()
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=2))
+        # Twenty tabs belong to five tenants, all viewing an identically named conversation.
+        waiters = [asyncio.create_task(broker.wait(str(i % 5), "common", 0))
+                   for i in range(20)]
+        await asyncio.sleep(0)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(broker.publish, "1", "common"), 1)
+            selected = waiters[1::5]
+            assert await asyncio.wait_for(asyncio.gather(*selected), 1) == [1] * 4
+            assert all(not w.done() for w in waiters if w not in selected)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
+        assert not broker._waiters
+        assert await broker.wait("1", "common", 0) == 1
+        assert await broker.wait("other", "idle", 0, timeout=0.001) == 0
+        assert not broker._waiters
+    asyncio.run(scenario())

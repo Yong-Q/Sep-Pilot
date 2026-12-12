@@ -79,26 +79,54 @@ _conversation_log_lock = threading.Lock()
 class _ScopedEventBroker:
     """Thread-safe revision signal; payloads remain session-scoped at read time."""
     def __init__(self):
-        self._condition = threading.Condition()
+        self._lock = threading.Lock()
         self._revisions: Dict[tuple, int] = {}
+        self._waiters = {}
 
     def publish(self, username: str, conv_id: str) -> int:
         key = (username, conv_id)
-        with self._condition:
+        with self._lock:
             revision = self._revisions.get(key, 0) + 1
             self._revisions[key] = revision
-            self._condition.notify_all()
-            return revision
+            waiters = self._waiters.pop(key, ())
+        for waiter in waiters:
+            try:
+                waiter.get_loop().call_soon_threadsafe(self._wake, waiter)
+            except RuntimeError:
+                # An event loop may have closed after its client disconnected.
+                if not waiter.get_loop().is_closed():
+                    raise
+        return revision
+
+    @staticmethod
+    def _wake(waiter):
+        if not waiter.done():
+            waiter.set_result(None)
 
     def revision(self, username: str, conv_id: str) -> int:
-        with self._condition:
+        with self._lock:
             return self._revisions.get((username, conv_id), 0)
 
-    def wait(self, username: str, conv_id: str, previous: int, timeout: float = 20.0) -> int:
+    async def wait(self, username: str, conv_id: str, previous: int, timeout: float = 20.0) -> int:
         key = (username, conv_id)
-        with self._condition:
-            self._condition.wait_for(lambda: self._revisions.get(key, 0) != previous, timeout=timeout)
-            return self._revisions.get(key, 0)
+        waiter = asyncio.get_running_loop().create_future()
+        with self._lock:
+            revision = self._revisions.get(key, 0)
+            if revision != previous:
+                return revision
+            self._waiters.setdefault(key, set()).add(waiter)
+        try:
+            await asyncio.wait_for(waiter, timeout)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            with self._lock:
+                pending = self._waiters.get(key)
+                if pending is not None:
+                    pending.discard(waiter)
+                    if not pending:
+                        del self._waiters[key]
+        return self.revision(username, conv_id)
 
 
 _workflow_events = _ScopedEventBroker()
@@ -1198,8 +1226,7 @@ async def conversation_events(request: Request, conv_id: str, username: str = De
                 }
                 yield 'event: workflow\ndata: ' + json.dumps(payload, ensure_ascii=False, default=str) + '\n\n'
                 continue
-            next_revision = await asyncio.to_thread(
-                _workflow_events.wait, username, conv_id, revision, 20.0)
+            next_revision = await _workflow_events.wait(username, conv_id, revision, 20.0)
             if next_revision == revision:
                 yield ': keepalive\n\n'
 
