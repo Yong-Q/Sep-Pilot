@@ -75,7 +75,7 @@ def test_tool_proposal_returns_claude_compatible_block(monkeypatch):
     overrides = {cli[index + 1] for index, value in enumerate(cli[:-1]) if value == '-c'}
     assert {'mcp_servers={}', 'web_search="disabled"', 'agents.enabled=false'} <= overrides
     assert 'unified_exec' not in disabled
-    assert [cmd[cmd.index("--sandbox") + 1], cmd[cmd.index("--model") + 1]] == ["read-only", "gpt-6-sol"]
+    assert [cmd[cmd.index("--sandbox") + 1], cmd[cmd.index("--model") + 1]] == ["read-only", "gpt-6.2-sol"]
     assert "model_reasoning_effort=\"medium\"" in cmd
     assert "OPENAI_API_KEY" not in captured["kwargs"]["env"]
     assert "ANTHROPIC_API_KEY" not in captured["kwargs"]["env"]

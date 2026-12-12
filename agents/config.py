@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
 LEGACY_ROOT = Path("/home/user/gcmc_agent/BiMemAgent")
 ENV_DIR = PROJECT_ROOT / "env"
 
@@ -52,7 +53,7 @@ class AgentConfig:
 
     def __post_init__(self):
         if self.model_provider == "codex_cli":
-            self.model = "gpt-6-sol"
+            self.model = os.environ.get("BIMEM_CODEX_MODEL") or DEFAULT_CODEX_MODEL
             self.force_model_override = True
         if not self.orchestrator_model:
             self.orchestrator_model = self.model

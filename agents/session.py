@@ -4330,7 +4330,7 @@ class Session:
                 from .codex_provider import call_codex_model
                 model_call = lambda: call_codex_model(
                     system=kwargs["system"], messages=kwargs["messages"],
-                    tools=kwargs.get("tools"), model="gpt-6-sol",
+                    tools=kwargs.get("tools"), model=self.config.model,
                     tool_choice=kwargs.get("tool_choice"),
                     interrupted=self._interrupt_requested,
                 )

@@ -393,7 +393,7 @@ def public_model_connection(username: str) -> dict:
     if connection.get("mode") != "custom":
         if getattr(default, "model_provider", "anthropic") == "codex_cli":
             import shutil
-            return {"mode": "default", "model": "gpt-6-sol", "base_url": "",
+            return {"mode": "default", "model": default.model, "base_url": "",
                     "key_configured": bool(shutil.which("codex")),
                     "api_key_hint": "本机 Codex 登录"}
         return {"mode": "default", "model": default.model, "base_url": default.base_url,

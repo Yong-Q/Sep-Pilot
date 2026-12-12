@@ -11,15 +11,15 @@ def test_private_settings_can_select_codex_as_primary_model(tmp_path):
     settings.write_text(json.dumps({"model_provider": "codex_cli", "env": {"ANTHROPIC_AUTH_TOKEN": "expired"}}))
     config = AgentConfig.from_env_dir(tmp_path)
     assert config.model_provider == "codex_cli"
-    assert config.model == "gpt-6-sol"
+    assert config.model == "gpt-6.2-sol"
     assert config.force_model_override
 
 
 def test_provider_override_is_normalized_before_role_models_are_selected(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "old-api-model"}}))
     config = AgentConfig.from_env_dir(tmp_path, model_provider="codex_cli")
-    assert config.model == "gpt-6-sol"
-    assert config.orchestrator_model == config.specialist_model == "gpt-6-sol"
+    assert config.model == "gpt-6.2-sol"
+    assert config.orchestrator_model == config.specialist_model == "gpt-6.2-sol"
     assert config.force_model_override
 
 
@@ -28,7 +28,7 @@ def test_environment_only_provider_override_is_normalized(tmp_path, monkeypatch)
     monkeypatch.setattr(agents.config, "ENV_DIR", tmp_path)
     monkeypatch.setenv("ANTHROPIC_MODEL", "old-api-model")
     config = AgentConfig.from_env(model_provider="codex_cli")
-    assert config.model == config.orchestrator_model == config.specialist_model == "gpt-6-sol"
+    assert config.model == config.orchestrator_model == config.specialist_model == "gpt-6.2-sol"
 
 
 def test_session_routes_primary_turn_through_codex_provider(tmp_path, monkeypatch):
@@ -39,12 +39,12 @@ def test_session_routes_primary_turn_through_codex_provider(tmp_path, monkeypatc
         return SimpleNamespace(content=[SimpleNamespace(type="text", text="Science answer")], stop_reason="end_turn")
     monkeypatch.setattr(codex_provider, "call_codex_model", fake_provider)
     session = Session(config=AgentConfig(api_key="expired", project_root=tmp_path,
-                                         model="gpt-6-sol", model_provider="codex_cli"))
+                                         model="gpt-6.2-sol", model_provider="codex_cli"))
     monkeypatch.setattr(session, "_stream_api", lambda **kwargs: (_ for _ in ()).throw(AssertionError("old proxy used")))
     session.messages = [{"role": "user", "content": "What can uptake show about a membrane?"}]
     result = session._call_api(Agent(name="analyst", instructions="Answer from evidence.", functions=[]))
     assert result.content[0].text == "Science answer"
-    assert seen["model"] == "gpt-6-sol"
+    assert seen["model"] == "gpt-6.2-sol"
     assert seen["messages"]
 
 
@@ -127,6 +127,20 @@ def test_default_connection_displays_codex_without_old_proxy(monkeypatch):
         model_provider="codex_cli"))
     monkeypatch.setattr(auth, "load_users", lambda: {"scientist": {}})
     public = auth.public_model_connection("scientist")
-    assert public["model"] == "gpt-6-sol"
+    assert public["model"] == "gpt-6.2-sol"
     assert public["base_url"] == ""
     assert "expired" not in json.dumps(public)
+
+
+def test_configured_cli_model_reaches_transport(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIMEM_CODEX_MODEL", "alternate-model")
+    config = AgentConfig(model_provider="codex_cli", project_root=tmp_path)
+    session = Session(config=config)
+    observed = []
+    def call(**kwargs):
+        observed.append(kwargs["model"])
+        return SimpleNamespace(content=[], stop_reason="end_turn")
+    monkeypatch.setattr("agents.codex_provider.call_codex_model", call)
+    session.messages = [{"role": "user", "content": "status"}]
+    session._call_api(Agent(name="analyst", functions=[]))
+    assert observed == ["alternate-model"]

@@ -20,6 +20,8 @@ from types import SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .config import DEFAULT_CODEX_MODEL
+
 import jsonschema
 from anthropic.types import TextBlock, ToolUseBlock
 
@@ -269,7 +271,7 @@ def call_codex_model(
     messages: list[dict],
     tools: list[dict] | None = None,
     *,
-    model: str = "gpt-6-sol",
+    model: str = DEFAULT_CODEX_MODEL,
     timeout: int = 180,
     interrupted: Callable[[], bool] | None = None,
     tool_choice: dict | None = None,
