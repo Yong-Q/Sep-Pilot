@@ -4,6 +4,7 @@ import { graphViewportKey, loadCachedWorkflow, saveCachedWorkflow, selectGraph, 
 import { readJsonResponse } from './apiResponse';
 import ResultDeliverables from './ResultDeliverables';
 import ReportRetry from './ReportRetry';
+import AgentHandoffs from './AgentHandoffs';
 import { followWorkflowEvents } from './workflowEvents';
 
 const API = '/api';
@@ -327,6 +328,7 @@ function roleView(role) {
   if (role.busy_event_id || role.last_action === 'processing') {
     return { label: '处理中', tone: 'busy', detail: role.last_action || '正在处理事件' };
   }
+  if (age === null) return { label: '未确认在线', tone: 'idle', detail: '暂无心跳记录' };
   return { label: '在线', tone: 'ok', detail: role.last_action || '待命' };
 }
 
@@ -339,6 +341,12 @@ function agentDisplayName(agent) {
     resource: '资源调度智能体',
     structure: '结构处理智能体',
     analysis: '数据分析智能体',
+    analyst: '数据分析智能体',
+    communicator: '报告与文献智能体',
+    patcher: '修复智能体',
+    operations: '运行管理智能体',
+    harness: '工具执行智能体',
+    monitor: '任务监控智能体',
   };
   return names[agent] || agent || '主智能体';
 }
@@ -654,6 +662,8 @@ export function OperationsDrawer({ workflow, partial, processing }) {
               })}
             </div>
           </section>
+
+          <AgentHandoffs events={lifetime.recent_events} />
 
           <section className="runtime-section">
             <div className="runtime-section-title"><span>科研目标</span>{goal.version ? <span className="runtime-badge">v{goal.version}</span> : null}</div>

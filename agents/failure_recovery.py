@@ -54,6 +54,12 @@ def diagnostic_revision(tool):
     from . import registry,result_validation,output_contract,installations
     functions=[registry._exec_diagnose_job,installations.inspect_installation,
         result_validation._profile_results,output_contract.artifact_is_valid]
+    if tool == 'run_analysis_sandbox':
+        from . import plot_sandbox, plot_sandbox_worker
+        functions.extend([installations._inspect_internal_report_capability,
+                          registry._exec_run_analysis_sandbox,
+                          plot_sandbox.plot_result_code,
+                          plot_sandbox_worker.native_data_output_contract])
     if tool=='run_cdft':
         from .cdft_failure_facts import inspect_failed_cdft_attempt
         from .cdft_result_facts import inspect_cdft_batch_quality
@@ -95,6 +101,65 @@ def _same_approved_goal_with_continuations(saved, goal):
     from .goal_contract import scope_preserving_continuation
     return all(isinstance(text,str) and scope_preserving_continuation(text,goal.get('approved_nodes')or[])
                for text in new[len(old):])
+
+
+class StaleRepairHandoff(ValueError):
+    """A queued patch notice no longer matches the active native incident."""
+
+
+def patch_handoff_view(session, event):
+    """Rehydrate the current planning result for its exact lifecycle notice.
+
+    Old and new outboxes keep small notifications. The workflow record owns
+    the proposal; mailbox text and model replies cannot supply authority.
+    """
+    from .watch_context import get_context
+    payload = event.get('payload') or {}
+    recovery = payload.get('failure_recovery') or {}
+    if (event.get('kind') not in {'worker_failure_recovery', 'supervisor_review'}
+            or recovery.get('stage') != 'patch'):
+        return event
+    owner = get_context()
+    if not owner.get('username') or not owner.get('conv_id'):
+        raise StaleRepairHandoff('repair handoff requires a conversation owner')
+    state = session._runtime_snapshot() if callable(session._runtime_snapshot) else {}
+    if ((state.get('username'), state.get('conv_id')) != (owner['username'], owner['conv_id'])
+            or state.get('user_paused')
+            or not _same_approved_goal_with_continuations(state.get('goal_contract'), session.goal_contract.to_dict())):
+        raise StaleRepairHandoff('repair handoff owner or goal changed')
+    event_id = event.get('event_id')
+    if event.get('kind') == 'supervisor_review':
+        parent_id = payload.get('parent_event_id')
+        if not isinstance(parent_id, str) or event_id != parent_id + ':review':
+            raise StaleRepairHandoff('supervisor review has no matching repair notice')
+        event_id = parent_id
+    saved = (state.get('outbox') or {}).get(event_id, {})
+    native = saved.get('payload') or {}
+    incident = ((state.get('failure_recovery') or {}).get('incidents') or {}).get(recovery.get('incident_id'), {})
+    node = state.get('nodes', {}).get(native.get('step_id'), {})
+    if (saved.get('kind') != 'worker_failure_recovery' or not native
+            or any(payload.get(k) != v for k, v in native.items())
+            or incident.get('phase') != 'repair_execution_required'
+            or incident.get('epoch') != recovery.get('epoch')
+            or incident.get('event_revision') != recovery.get('revision')
+            or incident.get('owner') != {k: owner[k] for k in ('username','conv_id')}
+            or state.get('plan_version') != incident.get('plan_version')
+            or node.get('token') != incident.get('token')
+            or node.get('status') not in FAILURE_STATES):
+        raise StaleRepairHandoff('repair handoff is stale or differs from its native event')
+    plan = incident.get('repair_plan') or {}
+    proposal = plan.get('proposal') or {}
+    evidence_ids = [r['call_id'] for r in plan.get('evidence', [])]
+    if (plan.get('planning_only') is not True or plan.get('retry_granted') is not False
+            or proposal.get('target_role') != 'patcher' or not isinstance(proposal.get('request'), str)
+            or not 0 < len(proposal['request']) <= 6000 or not evidence_ids
+            or evidence_ids != recovery.get('evidence_call_ids')):
+        raise StaleRepairHandoff('repair handoff has no bound planning result')
+    return {**event, 'payload': {**payload, 'repair_handoff': {
+        'planner_recommendation': proposal['request'],
+        'evidence_call_ids': evidence_ids, 'planning_only': True,
+        'repair_applied': False, 'repair_verified': False, 'retry_granted': False,
+    }}}
 
 
 class FailureRecovery:
@@ -451,7 +516,26 @@ class FailureRecovery:
             # an approval or retry grant. Bind it to this exact failed call and
             # its checkpoint, not merely to an event or a caller-supplied ID.
             node=state['nodes'][incident['step_id']]
+            # Point the planner directly to the failed call. The diagnosis
+            # evidence alone describes the runtime, not the task's error.
+            event['payload']['failed_call']={
+                'tool': node['contract']['tool'],
+                'call_id': incident['evidence']['call_id'],
+                'evidence_path': incident['evidence']['evidence_path'],
+                'sha256': incident['evidence']['call_sha256'],
+            }
             result=result_object(node.get('result'))
+            if node['contract']['tool'] == 'run_analysis_sandbox' and isinstance(result, dict):
+                output_dir = result.get('output_dir')
+                if isinstance(output_dir, str) and Path(output_dir).is_absolute():
+                    files = _OwnedFiles(rt.root, self.owner)
+                    try:
+                        stderr = files.owned(Path(output_dir) / 'stderr.log')
+                    finally:
+                        files.close()
+                    # This is a locator, not a claim about the contents. The
+                    # planning actor must inspect it using the owned reader.
+                    event['payload']['failed_call']['stderr_path'] = str(stderr)
             feedback=result.get('contract_feedback') if isinstance(result,dict) else None
             if feedback is not None:
                 if (node.get('contract',{}).get('tool')!='generate_scientific_report'

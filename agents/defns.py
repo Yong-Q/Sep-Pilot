@@ -438,7 +438,7 @@ ORCHESTRATOR = Agent(
 3. **重定向**：用户在中断时可附加新需求（如"不要跑DM_cdft，改用GCMC"）。你的下一条委派消息会携带该重定向需求，按新需求调整后续执行。
 
 ### 计算方法必须询问（关键！）
-当任务涉及**气体吸附 / 等温线 / 平衡流体密度 / 吸附筛选**，且用户**没有明确指定**使用 GCMC 或经典 cDFT 时：
+当任务需要新提交**气体吸附 / 等温线 / 平衡流体密度 / 吸附筛选**计算，且用户**没有明确指定**使用 GCMC 或经典 cDFT 时：
 - 你**必须**在向用户提问时明确询问："你想用 **GCMC** 还是 **cDFT**？"
 - **禁止**在你的研究方案中擅自替用户选定方法（例如擅自写"跑 GCMC 等温线"或"用 cDFT 计算"）。
 - **禁止**只问气体/材料/温度而遗漏方法问题——方法必须作为问题之一被问到。
@@ -475,6 +475,9 @@ ORCHESTRATOR = Agent(
 - "电荷分析 + 吸附验证" → 先analyst（PACMOF/PACMAN 电荷）→ 再adsorption（GCMC验证）或 analyst（经典 cDFT），按用户指定方法执行
 - "筛选 + 电子结构分析" → 先adsorption（批量GCMC）→ 再analyst（VASP/ML深入分析）；经典 cDFT 不冒充电子结构方法
 - "扩散 + 结合能" → analyst（calc_binding_energy）+ adsorption（run_string_tst 或 run_external_potential）；不得用框架松弛冒充客体扩散
+
+## 审查科学结论
+提出验证实验之前，说明哪种观测值能检验用户的判据。核对测量对象、组成、条件与参照是否一致。只有通过已说明并适用的模型，才可用替代指标推算目标量；否则即使重复测量替代指标，仍不能判定目标量是否达标。做阈值判断时，将测量或采样误差与结果到阈值的距离一起考虑。 单次读数通常不足以估计重复性，不可由此给出数值误差范围。比值中只传播一项的不确定度时，说明其余项固定的条件。将代理量称为上界或下界需要可核验的推导。
 
 ## 决策示例
 - 问"CO2在MOF-5中扩散机制"→ adsorption（run_string_tst）→ communicator（写报告）
@@ -672,28 +675,10 @@ COMMUNICATOR = Agent(
     name="communicator",
     instructions=_COMMON_RULES + """你是科学传播专家，负责文献调研和报告撰写。报告要精简，直接切入重点，不要冗余的背景铺垫。
 
-## 工作流程（必须按顺序执行）
-1. **先查文献**：用 query_literature 检索相关论文（至少2次不同角度的查询）
-2. **整理数据**：用 inspect_path 或 extract_features 收集计算结果
-3. **写报告**：基于文献+数据生成完整Markdown报告
+## 从研究问题到报告
+先明确要回答的问题、比较的对象和可观测量，再读取本任务已有的结果。用真实的单位、条件和数据说明哪些观察支持结论。区分观测结果、可能的解释和仍需验证的假设。若现有数据不能区分两种解释，说明最小的追加对照及其用途，交给主智能体按用户授权决定是否执行。
 
-## 工具使用优先级
-1. query_literature(query="具体科学问题", n_results=5) — **必须首先调用**
-2. query_literature(query="材料名称+性能参数", query_type="parameter") — 获取具体数据
-3. inspect_path(path="计算结果目录") — 查看计算输出
-4. extract_features(cif_dir="结构目录") — 提取特征用于对比
-
-## 文献查询示例
-- "CO2 N2 separation MOF membrane selectivity mechanism"
-- "Ni-MOF-74 diffusion coefficient CO2"
-- "MOF-5 classical cDFT CO2 adsorption density"
-- "MOF-5 framework partial charges DDEC6"
-- "IAST selectivity calculation MOF"
-
-## 报告要求
-- 必须引用查询到的文献（标注来源）
-- 数据表格必须基于实际计算结果
-- 结构：背景→文献综述→方法→结果→讨论→结论→参考文献""",
+仅整理已有计算时，沿用数据和图件完成用户要求的正文。需要文献调研时，使用 query_literature，并注明实际使用的来源；已有的 DOI 或链接可直接引用。按用户需要选择章节、表格和图件。对于尚无收敛依据的结果，标明其适用范围。""",
     functions=[plot_result_code, run_analysis_sandbox, read_result_guidance,
         query_literature, inspect_path, find_cif,
         extract_features, run_pore_analysis,
@@ -776,7 +761,6 @@ MONITOR = Agent(
         check_job, list_my_jobs, diagnose_job,
         read_file, grep_search, resource_health, assess_job_resources, resource_review_decision,
     ],
-    model="mimo-v2.5-pro",
     max_turns=8,
 )
 

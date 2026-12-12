@@ -215,36 +215,43 @@ def executor_fingerprint(tool, project_root):
     return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
+_INTERNAL_DIAGNOSTICS = {
+    'run_analysis_sandbox': [
+        ('agents.registry', '_exec_run_analysis_sandbox'),
+        ('agents.plot_sandbox', 'plot_result_code'),
+        ('agents.plot_sandbox_worker', 'native_data_output_contract'),
+    ],
+    'generate_scientific_report':[
+        ('agents.report_execution','execute_context_report'),
+        ('agents.report_authoring','build_result_packet'),
+        ('agents.report_authoring','render_validated_draft'),
+        ('agents.report_source_metadata','metadata_tables'),
+        ('agents.literature_report_bridge','excerpt_block')],
+    'generate_result_figures':[
+        ('agents.report_execution','execute_context_report'),
+        ('agents.figure_authoring','author_figures'),
+        ('agents.plot_sandbox_worker','native_png_output_contract')],
+    'analyze_gcmc_screening':[
+        ('agents.registry','_exec_analyze_gcmc_screening'),
+        ('agents.adsorption_summary','collect_adsorption_summary')],
+    'validate_framework_charges':[
+        ('agents.registry','_exec_validate_framework_charges'),
+        ('agents.charge_contract','validate_framework_charges')],
+    'read_scientific_document':[
+        ('agents.scientific_documents','read_scientific_document'),
+        ('agents.literature_report_bridge','excerpt_block')],
+    'download_scientific_file':[
+        ('agents.scientific_documents','download_scientific_file')],
+}
+
+
 def _inspect_internal_report_capability(tool, arguments, root):
     """Prove loaded Python functions match owned source; never run an author."""
     import importlib,stat,types
     from .executor_identity import code_digest
-    profiles={
-        'generate_scientific_report':[
-            ('agents.report_execution','execute_context_report'),
-            ('agents.report_authoring','build_result_packet'),
-            ('agents.report_authoring','render_validated_draft'),
-            ('agents.report_source_metadata','metadata_tables'),
-            ('agents.literature_report_bridge','excerpt_block')],
-        'generate_result_figures':[
-            ('agents.report_execution','execute_context_report'),
-            ('agents.figure_authoring','author_figures'),
-            ('agents.plot_sandbox_worker','native_png_output_contract')],
-        'analyze_gcmc_screening':[
-            ('agents.registry','_exec_analyze_gcmc_screening'),
-            ('agents.adsorption_summary','collect_adsorption_summary')],
-        'validate_framework_charges':[
-            ('agents.registry','_exec_validate_framework_charges'),
-            ('agents.charge_contract','validate_framework_charges')],
-        'read_scientific_document':[
-            ('agents.scientific_documents','read_scientific_document'),
-            ('agents.literature_report_bridge','excerpt_block')],
-        'download_scientific_file':[
-            ('agents.scientific_documents','download_scientific_file')],
-    }
     checks=[]
     try:
-        for module_name,function_name in profiles[tool]:
+        for module_name,function_name in _INTERNAL_DIAGNOSTICS[tool]:
             module=importlib.import_module(module_name)
             expected_path=Path(root)/Path(*module_name.split('.')).with_suffix('.py')
             actual=Path(module.__file__)
@@ -287,8 +294,7 @@ def inspect_installation(tool, arguments, config):
     paths.load_runtime_config.cache_clear()
     software = paths.get_runtime_section('software')
     root = Path(config.project_root)
-    if tool in {'generate_scientific_report','generate_result_figures','analyze_gcmc_screening',
-                'validate_framework_charges','read_scientific_document','download_scientific_file'}:
+    if tool in _INTERNAL_DIAGNOSTICS:
         return _inspect_internal_report_capability(tool,arguments,root)
     checks = []
     def configured(key, fallback=None):

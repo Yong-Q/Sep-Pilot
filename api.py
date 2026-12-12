@@ -3468,6 +3468,19 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
     review_reserved = any(record.get('phase') == 'reviewing'
         for record in (runtime_state.get('scientific_owner_reviews') or {}).values())
     for event in order_events(events, runtime_state):
+        if (event.get('kind') in {'worker_failure_recovery', 'supervisor_review'}
+                and ((event.get('payload') or {}).get('failure_recovery') or {}).get('stage') == 'patch'):
+            from agents.failure_recovery import StaleRepairHandoff, patch_handoff_view
+            try:
+                await _durable_io(_owned_conversation_io, conv, patch_handoff_view, conv.session, event)
+            except StaleRepairHandoff:
+                # A later plan or attempt can supersede an already queued
+                # proposal. Keep its audit; do not keep waking either role.
+                for receiver in ('supervisor', 'main_chat'):
+                    if event.get(receiver) not in {'delivered', 'obsolete'}:
+                        await _durable_io(store.receipt, event['event_id'], receiver, 'obsolete',
+                                          {'reason': 'repair handoff no longer matches the native incident'})
+                continue
         from agents.retained_prerequisite_scope import defer_pending_prerequisite_event
         if defer_pending_prerequisite_event(conv.session,event,runtime_state):
             # The currently owned prerequisite may still be valid under a

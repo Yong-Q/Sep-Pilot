@@ -610,11 +610,12 @@ class Session:
                     for e in list(state.get('events', {}).values())[-8:]],
                 'note': 'Current workflow/runtime are authoritative. Recent events are history, not applied plans.'}
 
-    def _workflow_view(self):
+    def _workflow_view(self, *, runtime=None):
         from .task_line import get_store
         from .workflow_view import authoritative_line
         line = get_store().get_line(self._current_line_id) if self._current_line_id else {}
-        runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
+        if runtime is None:
+            runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
         return authoritative_line(line, runtime,self.goal_contract.to_dict())
 
     def _restore_workflow_approval(self, runtime, owner):
@@ -627,11 +628,12 @@ class Session:
                 'basis': 'same scoped/versioned scientific contract; no execution authority granted'}
         return bool(recovered)
 
-    def _workflow_completion_state(self):
+    def _workflow_completion_state(self, *, runtime=None):
         from .task_line import get_store
         from .workflow_view import workflow_completion
         line = get_store().get_line(self._current_line_id) or {}
-        runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
+        if runtime is None:
+            runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
         self._restore_workflow_approval(runtime, {k: line.get(k) for k in ('username', 'conv_id')})
         if self.goal_contract.approved_plan_version and not self.goal_contract.approved_nodes:
             return {'ok': False, 'reason': 'approved_contract_missing', 'blockers': []}
@@ -1884,6 +1886,8 @@ class Session:
             return receipt
 
     def resume_lifecycle_event(self, event):
+        from .failure_recovery import patch_handoff_view
+        event = patch_handoff_view(self, event)
         from .metadata_recovery import orient_metadata_event
         metadata_orientation=orient_metadata_event(self,event)
         if metadata_orientation:
@@ -1985,7 +1989,12 @@ class Session:
             'inspect_runtime', 'diagnose_job', 'check_job', 'run_project_regressions',
             'build_project_frontend'})
         role = Agent(name='patcher', instructions=(
-            'Investigate this owned failure incident and propose a minimal framework repair. '
+            'Investigate this owned failure incident. Check the failed call and its diagnostic output '
+            'before proposing a change. Identify whether the failure belongs to the task script, '
+            'input data, environment, or framework. Specify the smallest supported change and '
+            'a check that would demonstrate it worked. Return the final decision as one JSON '
+            'object: {"status":"proposed","change":"...","validation":"..."} or '
+            '{"status":"blocked","reason":"..."}. '
             'Use only the exposed native inspection and fixed project-validation tools. '
             'Do not submit, cancel, finish, change scientific inputs, delegate, or grant retry. '
             'Arbitrary shell and file writes are unavailable. Return the exact repair request, '
@@ -1997,17 +2006,49 @@ class Session:
         self.messages.append({'role': 'user', 'content': '[NATIVE FAILURE REPAIR STAGE]\n' +
                               json.dumps(event, ensure_ascii=False, default=str)})
         summary = ''; status = 'budget_exhausted'; used = 0
-        for _ in range(3):
+        for round_index in range(role.max_turns):
             if self._interrupt_requested():
                 raise ValueError('repair stage interrupted before provider call')
-            response = self._call_api(role)
+            # Reserve one of the existing model calls for the decision even
+            # when a single batched response spends the entire inspection budget.
+            decision_only = used >= 8 or round_index == role.max_turns - 1
+            request_role = role
+            if decision_only:
+                request_role = copy.copy(role)
+                request_role.functions = []
+                request_role.instructions += ' Inspection is complete. Return your final decision now.'
+            if decision_only:
+                response = self._call_api(request_role, repair_decision_only=True)
+            else:
+                response = self._call_api(request_role)
             content = response.content
             self.messages.append({'role': 'assistant', 'content': content})
             calls = [block for block in content if getattr(block, 'type', '') == 'tool_use']
-            if not calls:
+            native_decision = (decision_only and len(calls) == 1
+                               and calls[0].name == 'record_repair_decision')
+            if not calls or native_decision:
                 summary = '\n'.join(getattr(block, 'text', '') for block in content
                                     if getattr(block, 'type', '') == 'text')[:16000]
-                status = 'proposed' if summary.strip() else 'blocked'
+                try:
+                    decision = calls[0].input if native_decision else json.loads(summary)
+                except (ValueError, TypeError):
+                    decision = None
+                if (isinstance(decision, dict) and decision.get('status') == 'proposed'
+                        and all(isinstance(decision.get(k), str) and decision[k].strip()
+                                for k in ('change', 'validation'))):
+                    summary = f"{decision['change'].strip()}\nValidation: {decision['validation'].strip()}"
+                    status = 'proposed'
+                else:
+                    reason = decision.get('reason') if isinstance(decision, dict) else None
+                    summary = reason if isinstance(reason, str) else 'No structured repair decision was returned.'
+                    status = 'blocked'
+                if native_decision:
+                    self.messages.append({'role': 'user', 'content': [{
+                        'type': 'tool_result', 'tool_use_id': calls[0].id,
+                        'content': json.dumps({'status': status, 'planning_only': True}),
+                    }]})
+                break
+            if decision_only:
                 break
             results = []
             for call in calls:
@@ -2027,8 +2068,6 @@ class Session:
                 results.append({'type': 'tool_result', 'tool_use_id': call.id, 'content': encoded})
             self.messages.append({'role': 'user', 'content': results})
             self._checkpoint('failure_repair_native_calls')
-            if used >= 8:
-                break
         calls = self.memory.tool_call_log[start:]
         result = {'status': status, 'reason': summary or 'Bounded repair investigation did not produce an executable verified repair.',
             'proposal': {'target_role': 'patcher', 'request': summary, 'execution_required': True},
@@ -2041,6 +2080,8 @@ class Session:
 
     def observe_lifecycle_event(self, event):
         """Independent, durable, bounded read-only supervisor loop."""
+        from .failure_recovery import patch_handoff_view
+        event = patch_handoff_view(self, event)
         from .defns import SUPERVISOR
         self.current_agent = SUPERVISOR
         self.messages.append({'role': 'user', 'content': '[生命周期事件]\n' + json.dumps(event, ensure_ascii=False, default=str)})
@@ -2736,6 +2777,38 @@ class Session:
             "validation": "validate_gcmc_results",
         }
         return tool_map.get(step_type, "run_bash")
+
+    def _remember_handoff(self, recipient, call):
+        """Keep one addressed brief; receipt metadata is scoped to this user turn."""
+        control = self._control_source or {}
+        if not control.get('turn_id') or call.get('failed'):
+            return
+        args = call['params']
+        self.context['current_handoff'] = {
+            'recipient': recipient, 'sender': call['agent'], 'call_id': call['call_id'],
+            'turn_id': control['turn_id'], 'goal_version': self.goal_contract.version,
+            'plan_version': self.goal_contract.approved_plan_version,
+            'task': (args.get('task') or '')[:1000], 'context': (args.get('context') or '')[:2400],
+            'truncated': len(args.get('task') or '') > 1000 or len(args.get('context') or '') > 2400,
+        }
+
+    def _handoff_context(self, recipient):
+        from .watch_context import get_context
+        brief = self.context.get('current_handoff')
+        control = self._control_source or {}
+        owner = control.get('owner') or {}
+        request_owner = get_context()
+        if any((owner.get(k) or '') != (request_owner.get(k) or '') for k in ('username', 'conv_id')):
+            return ''
+        if (not isinstance(brief, dict) or brief.get('recipient') != recipient
+                or not brief.get('turn_id')
+                or brief['turn_id'] != control.get('turn_id')
+                or brief.get('goal_version') != self.goal_contract.version
+                or brief.get('plan_version') != self.goal_contract.approved_plan_version):
+            return ''
+        return '\n[Delegating agent brief; advisory, verify against the current goal and evidence]\n' + json.dumps(
+            {key: brief.get(key) for key in ('sender', 'task', 'context', 'call_id', 'truncated')},
+            ensure_ascii=False)
 
     def _delegation_fingerprint(self, name, arguments):
         from .defns import resolve_agent
@@ -3789,7 +3862,7 @@ class Session:
 
         # Strategy: keep first 2, remove from middle until under budget
         kept = messages[:2]  # First user message + possible system reminder
-        recent = messages[-12:] if len(messages) > 12 else messages[2:]
+        recent = messages[max(2, len(messages) - 12):]
         middle = messages[2:-12] if len(messages) > 14 else []
 
         # Compact summary of the REMOVED middle: preserve the real dialogue
@@ -3801,27 +3874,24 @@ class Session:
                 role = m.get("role")
                 content = m.get("content")
                 if isinstance(content, list):
-                    # Tool message → count tool_result blocks only
-                    for block in content:
-                        if isinstance(block, dict) and block.get("type") == "tool_result":
-                            removed_tools += 1
-                    continue
-                text = str(content or "").strip()
-                if not text:
-                    continue
-                if role == "user":
-                    # Skip system-injected prompts / JobWatch notifications /
-                    # freeze reports (not real dialogue)
-                    if (text.startswith("[系统") or text.startswith("[上下文压缩]")
-                            or text.startswith("<reflection") or text.startswith("<plan")
-                            or text.startswith("⛔") or text.startswith("[JobWatch]")):
+                    removed_tools += sum(isinstance(block, dict) and block.get('type') == 'tool_result'
+                                         for block in content)
+                    texts = [block['text'] for block in content
+                             if isinstance(block, dict) and block.get('type') == 'text'
+                             and isinstance(block.get('text'), str)]
+                else:
+                    texts = [content] if isinstance(content, str) else []
+                for text in texts:
+                    text = text.strip()
+                    if not text or text.startswith("⛔"):
                         continue
-                    dialogue_lines.append(f"用户: {text[:300]}")
-                elif role == "assistant":
-                    # Skip the freeze/"⛔" reports which are transient UI text
-                    if text.startswith("⛔"):
-                        continue
-                    dialogue_lines.append(f"助手: {text[:300]}")
+                    if role == "user":
+                        if text.startswith(("[系统", "[上下文压缩]", "<reflection", "<plan",
+                                            "[JobWatch]", "[CURRENT HOST RUNTIME CONTEXT]")):
+                            continue
+                        dialogue_lines.append(f"用户: {text[:300]}")
+                    elif role == "assistant":
+                        dialogue_lines.append(f"助手: {text[:300]}")
             summary_msg = {
                 "role": "user",
                 "content": (
@@ -3904,22 +3974,20 @@ class Session:
 
         # ── Pass 2: fix orphan tool_result on the user side ──
         out = []
-        prev_has_tool_use = False
+        previous_ids = set()
         for msg in msgs:
             content = msg.get("content")
             role = msg.get("role")
-            _is_tool_result_msg = (
-                role == "user" and isinstance(content, list) and len(content) > 0
-                and all(_btype(b) == "tool_result" for b in content)
-            )
-            if _is_tool_result_msg and not prev_has_tool_use:
-                print(f"  🩹 post-trim: dropped orphan tool_result user msg", flush=True)
-                continue
+            if role == "user" and isinstance(content, list) and content:
+                kept = [b for b in content if _btype(b) != "tool_result" or _btrid(b) in previous_ids]
+                if not kept:
+                    previous_ids = set()
+                    continue
+                if len(kept) != len(content):
+                    msg = {**msg, "content": kept}
             out.append(msg)
-            prev_has_tool_use = (
-                role == "assistant" and isinstance(content, list)
-                and any(_btype(b) == "tool_use" for b in content)
-            )
+            previous_ids = ({_bid(b) for b in content if _btype(b) == "tool_use"}
+                            if role == "assistant" and isinstance(content, list) else set())
         return out
 
     def _record_tool_protocol_error(self, agent, error):
@@ -3943,20 +4011,22 @@ class Session:
                        log='模型提案未执行，已返回参数格式错误供修正')
         self._checkpoint('tool_argument_protocol_error')
 
-    def _call_api(self, agent: Agent) -> anthropic.types.Message:
+    def _call_api(self, agent: Agent, *, repair_decision_only: bool = False) -> anthropic.types.Message:
         request_assembly_started = time.monotonic()
         model = self.config.model if self.config.force_model_override else (agent.model or self.config.model)
         system = agent.get_instructions(self.context)
         from .coordinator_custody import custody_policy,request_tools,prompt_contract
         coordinator_policy=custody_policy(self,agent)
         if coordinator_policy is not None:system+=prompt_contract()
-        live_context = ''
+        # Build one coherent observation for this request. Dispatch rechecks live state.
+        runtime = (self._runtime_snapshot() or {}) if self._runtime_snapshot else {}
+        mailbox = self._lifecycle_store.snapshot() if self._lifecycle_store else {}
+        live_context = self._handoff_context(agent.name)
         if agent.name == 'lead-orchestrator' and (self._pending_workflow_patch or self.context.get('withdrawn_workflow_patches')):
             from .workflow_proposals import proposal_state
             live_context += '\n[CURRENT WORKFLOW CANDIDATES: diagnostic, not authorization]\n'+json.dumps(proposal_state(self),ensure_ascii=False)
             system += '\n撤回记录与当前候选是当前状态，历史工具回复不是当前批准。普通继续不复活已撤回的同语义方案；先按撤回原因继续原任务诊断。不得仅换版本、资源回执或描述重提，不得自动再问已拒问题。真实用户改变要求应由goal-contract记录为typed范围，或由用户明确结构化命令重议；讨论回答本身不授重开许可。不能可靠识别原话授权时透明说明保守边界，不假装已经获得同意。'
         if self._runtime_snapshot:
-            runtime = self._runtime_snapshot()
             if runtime:
                 from .parallel_workflow import runtime_summary
                 from .model_context import compact_runtime_metadata
@@ -4009,11 +4079,11 @@ class Session:
                 system += '\n以上来自当前注册表，已完成这些草案工具的 schema 查阅，无需再次调用 get_tool_schema。直接用真实定义编译完整计划；只有新增或未提供定义的工具才需查询。这些定义不授予执行权限，原有审批和运行时校验仍然生效。'
         if self._lifecycle_store and agent.name != 'supervisor':
             from .lifecycle import superseded_runtime_event, current_goal_runtime_event
-            mailbox_runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
+            mailbox_runtime = runtime
             notices = [
                 {'event_id': e['event_id'], 'kind': e['kind'],
                  'supervisor': {k:v for k,v in e.get('supervisor_receipt', {}).items() if k != 'evidence_calls'}}
-                for e in list(self._lifecycle_store.snapshot().get('events', {}).values())[-5:] if e.get('supervisor_receipt')
+                for e in list(mailbox.get('events', {}).values())[-5:] if e.get('supervisor_receipt')
                 and e.get('main_chat') not in {'delivered', 'obsolete'}
                 and not superseded_runtime_event(e, mailbox_runtime)
                 and current_goal_runtime_event(self,e,mailbox_runtime)
@@ -4046,12 +4116,12 @@ class Session:
             try:
                 from .task_line import get_store
                 from .workflow_view import line_digest
-                graph = self._workflow_view()
+                graph = self._workflow_view(runtime=runtime)
                 digest = line_digest(graph)
                 live_context += "\n\n[SHARED WORKFLOW MEMORY]\n" + digest[:8000]
-                if self._runtime_snapshot and self._runtime_snapshot():
+                if runtime:
                     live_context += '\n[CURRENT EXECUTION COMPLETION]\n' + json.dumps(
-                        self._workflow_completion_state(), ensure_ascii=False)
+                        self._workflow_completion_state(runtime=runtime), ensure_ascii=False)
                     system += '\nThis is executable-DAG completion, not a claim of scientific answer quality. Diagnostic history is not a delegation. Use recorded actual output/evidence paths; do not rediscover the entire workspace or clear historical records to deliver existing results.'
                 from .defns import resolve_agent
                 assigned = []
@@ -4080,7 +4150,7 @@ class Session:
         if agent.name == 'lead-orchestrator':
             from .requested_parameters import parameter_reconciliation
             reconciliation = parameter_reconciliation(self.goal_contract,
-                self._runtime_snapshot() if self._runtime_snapshot else {})
+                runtime)
             if reconciliation:
                 live_context += '\n[CURRENT USER PARAMETERS VS APPROVED DAG]\n' + json.dumps(
                     reconciliation, ensure_ascii=False, default=str)
@@ -4152,8 +4222,8 @@ class Session:
         history_compaction['control_receipts'] = control_compaction
         if self._lifecycle_store:
             trimmed, compacted_events = compact_lifecycle_events(trimmed,
-                self._lifecycle_store.snapshot().get('events', {}),
-                self._runtime_snapshot() if self._runtime_snapshot else {})
+                mailbox.get('events', {}),
+                runtime)
             history_compaction['historical_events'] = compacted_events
 
         from .cache_context import with_runtime_context
@@ -4191,11 +4261,26 @@ class Session:
                 kwargs['tools'] = [tool for tool in tools if tool['name'] == 'supervisor_decision']
                 kwargs['tool_choice'] = {'type': 'tool', 'name': 'supervisor_decision'}
 
+        if repair_decision_only:
+            # Local data submission consumed by run_failure_repair_stage. Never
+            # expose an executor or science tool in the final decision round.
+            kwargs['tools'] = [{'name': 'record_repair_decision',
+                'description': 'Record the proposed change AND how it should be validated, or record why evidence is insufficient. No proposed action is executed.',
+                'input_schema': {'type': 'object', 'properties': {
+                    'status': {'enum': ['proposed', 'blocked']},
+                    'change': {'type': 'string'}, 'validation': {'type': 'string'},
+                    'reason': {'type': 'string'}}, 'required': ['status'], 'additionalProperties': False}}]
+            kwargs['tool_choice'] = {'type': 'tool', 'name': 'record_repair_decision'}
+
         from .provider_compat import apply_provider_compat
         from .coordination_profile import coordinator_effort
         kwargs = apply_provider_compat(kwargs, self.config,
             coordination_effort=coordinator_effort(self, agent.name))
 
+        return self._send_model_request(agent, kwargs, request_assembly_started, history_compaction)
+
+    def _send_model_request(self, agent, kwargs, request_assembly_started, history_compaction):
+        """Apply the same request budget, cancellation and transport to every model turn."""
         from .request_budget import ensure_request_budget
         ensure_request_budget(kwargs)
 
@@ -4416,6 +4501,41 @@ class Session:
             return self._execute_loop_body(agent, max_rounds)
         finally:
             self._persist_chain('turn_end')
+
+    def _review_falsification_answer(self, question, draft):
+        """Review text in a separate session with no tools, history, or execution grant."""
+        from .falsification_review import REVIEWER
+        reviewer = Session(config=self.config, registry=self.registry)
+        reviewer.client = self.client
+        reviewer._on_interrupt_requested = self._on_interrupt_requested
+        reviewer.current_agent = REVIEWER
+        # The critic sees exactly the current question and proposed answer.
+        # In particular, it has no tool schema, project paths, or operational history.
+        started = time.monotonic()
+        reviewer.messages = [{"role": "user", "content": json.dumps(
+            {"question": question, "draft": draft}, ensure_ascii=False)}]
+        from .provider_compat import apply_provider_compat
+        kwargs = apply_provider_compat({
+            'model': self.config.model if self.config.force_model_override else
+                     (self.current_agent.model or self.config.model),
+            'max_tokens': self.config.max_tokens,
+            'system': REVIEWER.instructions,
+            'messages': reviewer.messages,
+        }, self.config, coordination_effort='low')
+        self._progress(agent_name=REVIEWER.name, status="核对反例与判据", reasoning="", log="")
+        try:
+            response = reviewer._send_model_request(REVIEWER, kwargs, started, {})
+        finally:
+            metrics = self.context.setdefault('model_call_metrics', [])
+            metrics.extend(reviewer.context.get('model_call_metrics', []))
+            del metrics[:-100]
+        if getattr(response, 'stop_reason', None) != 'end_turn':
+            raise ValueError("scientific critique incomplete")
+        corrected = "\n".join(block.text for block in response.content
+                              if getattr(block, 'type', None) == 'text').strip()
+        if not corrected:
+            raise ValueError("scientific critique empty")
+        return corrected
 
     def _execute_loop_body(self, agent: Agent, max_rounds: int = 45) -> str:
         """核心循环：调 API → 执行工具 → 再调 API，直到 agent 产出纯文本。
@@ -4685,6 +4805,28 @@ class Session:
                     thinking_parts.append(block.thinking)
                 elif block.type == "tool_use":
                     tool_calls.append(block)
+
+            # Check an inferential decision before either direct-answer return path.
+            # Scientific job execution and artifact acceptance retain their own gates.
+            from .falsification_review import requested as requests_falsification
+            review_question = self.context.get('scientific_review_question')
+            if (agent.name == 'lead-orchestrator' and text_parts and not tool_calls
+                    and not any(not call.get('failed') for call in self.memory.tool_call_log[_turn_tool_log_start:])
+                    and requests_falsification(review_question)
+                    and self.goal_contract.execution_mode == 'read_only'
+                    and not self.goal_contract.approved_nodes
+                    and not self._pending_user_interaction
+                    and not self.context.get('pending_control_delivery')):
+                try:
+                    corrected = self._review_falsification_answer(review_question, "\n".join(text_parts))
+                except (LLMUnavailableError, ExecutionBudgetExceeded, ValueError):
+                    self.task_complete = False
+                    self.last_text = "本轮未完成反例与判据核对，暂不能确认该判据足以推翻假设。"
+                    return self.last_text
+                if self._interrupt_requested():
+                    self.task_complete = False
+                    return self._build_interrupt_report(agent.name)
+                text_parts = [corrected]
 
             # Report only model-authored visible text to the frontend. Internal
             # ThinkingBlock content remains internal and is never persisted as a
@@ -5728,10 +5870,7 @@ class Session:
                         if isinstance(raw, AgentResult):
                             # Track handoff chain within batch
                             if raw.agent:
-                                # Record handoff from current effective agent to target
-                                _prev_agent = _effective_agent.name
                                 _effective_agent = raw.agent  # Update effective agent FIRST
-                                self.memory.record_handoff(_prev_agent, raw.agent.name)
                                 self._pending_handoff = raw.agent
                                 # ── 监管清单：记录本次委派 ──
                                 _turn_delegations.append({
@@ -5752,9 +5891,7 @@ class Session:
                             self.context.update(raw.context_variables)
                             result_str = raw.value
                         elif isinstance(raw, Agent):
-                            _prev_agent = _effective_agent.name
                             _effective_agent = raw
-                            self.memory.record_handoff(_prev_agent, raw.name)
                             self._pending_handoff = raw
                             # ── 监管清单：记录本次委派 ──
                             _turn_delegations.append({
@@ -5790,6 +5927,9 @@ class Session:
                 # provider's tool_use ID or a guessed recovery key. Keep the
                 # original result in evidence; metadata is only the wire reply.
                 evidence_call = self.memory.tool_call_log[-1]
+                if (tc.name.startswith('handoff_to_') and self._pending_handoff
+                        and not _call_failed and not not_executed):
+                    self._remember_handoff(self._pending_handoff.name, evidence_call)
                 try:
                     wire_result = json.loads(result_str)
                 except (ValueError, TypeError):

@@ -438,3 +438,18 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC'
 .report-retry button:disabled { opacity: .5; cursor: not-allowed; }
 .report-retry-confirm { padding: .55rem .7rem; border: 1px solid #d5dfeb; border-radius: 8px; }
 .report-retry-confirm button + button { margin-left: .5rem; }
+
+.runtime-handoffs {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: .72rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.runtime-handoffs th, .runtime-handoffs td {
+  padding: 6px 3px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-light);
+}
+.runtime-handoffs tbody th { color: var(--text-primary); font-weight: 500; }

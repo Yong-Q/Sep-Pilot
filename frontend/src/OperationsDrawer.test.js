@@ -128,3 +128,32 @@ test('a lifecycle wait is not misrepresented as a pending user decision', () => 
   render(technicalFailure({ current_activity: { status: '等待用户协商编排', waiting_for: 'lifecycle_wait' } }));
   expect(container.querySelector('.runtime-current-activity em').textContent).not.toContain('用户');
 });
+
+test('distinguishes a repair event receipt from a successful node or user decision', () => {
+  render(workflow({ lifecycle: {
+    agents: { supervisor: { agent: 'supervisor' } },
+    recent_events: [
+      { event_id: 'r1', kind: 'worker_failure_recovery', main_chat: 'pending', supervisor: 'delivered' },
+      { event_id: 'r2', kind: 'worker_failed', main_chat: 'waiting_user', supervisor: 'retry' },
+    ],
+  } }));
+  const rows = container.querySelectorAll('.runtime-handoffs tbody tr');
+  expect(rows[0].textContent).toBe('工具执行失败等待重试等待用户');
+  expect(rows[1].textContent).toBe('故障诊断与修复已接收待接收');
+  expect(container.querySelector('.runtime-role-list').textContent).toContain('未确认在线');
+  render(workflow({ scope: { username: 'fixture', conv_id: 'fresh' } }));
+  expect(container.querySelector('.runtime-handoffs')).toBeNull();
+});
+
+test('shows verification requested by recovery without exposing payloads or unknown receipt text', () => {
+  const events = [
+    { event_id: 'r1', kind: 'worker_recovery_ready', main_chat: 'pending', supervisor: 'processing',
+      payload: { error: 'private unrelated content' } },
+    { event_id: 'r2', kind: 'constructor', supervisor: 'pending' },
+    { event_id: 'r3', kind: 'worker_receipt_reconciliation_blocked', supervisor: 'constructor' },
+  ];
+  render(workflow({ lifecycle: { recent_events: events } }));
+  const rows = [...container.querySelectorAll('.runtime-handoffs tbody tr')];
+  expect(rows.map(row => row.textContent)).toEqual(['执行回执待核对暂无回执暂无回执', '恢复条件待核对处理中待接收']);
+  expect(container.textContent).not.toContain('private unrelated content');
+});
