@@ -1295,45 +1295,27 @@ async def process_query(request: QueryRequest, username: str = Depends(_get_user
 
 
 async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: str, *, client_turn_id=None):
-    """Wait for the currently-frozen/stuck turn's thread to actually EXIT, then
-    run the user's redirect message.
-
-    Key design: the queue path holds `is_processing=True` continuously (the old
-    turn's finally is uid-guarded and won't clear it), so the frontend keeps
-    polling with no "gap". The only reliable signal that the old thread exited
-    is that it released the per-conv lock — so we probe the lock. Bounded wait
-    (~120s): a stuck tool call is capped at 180s per call and eventually times
-    out, so the queued message runs shortly after; if it truly never releases,
-    give the user an honest status instead of silently dropping it.
-    """
+    """Run the reserved redirect once its predecessor releases the session lock."""
     user = session_manager.get_user(username)
     conv = user.get_conversation(conv_id) if user else None
     lock = _get_conv_lock(username, conv_id)
-    for _ in range(240):  # up to 120s
-        if conv is None or conv.current_uid != uid:
-            return  # superseded / conversation gone
-        if lock.acquire(blocking=False):  # old thread released → it exited
-            lock.release()  # don't hold it; the redirect turn will acquire
+    polls = 0
+    while conv is not None and conv.current_uid == uid:
+        if conv.interrupt_requested:
+            # A newer pause wins while this redirect still owns the reservation.
+            conv.is_processing = False
+            conv.queued_redirect = ""
+            _workflow_events.publish(username, conv_id)
+            return
+        if lock.acquire(blocking=False):
+            lock.release()
             break
+        polls += 1
+        if polls == 240:
+            conv.current_status = "当前工具仍在运行，已排队的新要求会在工具退出后处理。"
+            _workflow_events.publish(username, conv_id)
         await asyncio.sleep(0.5)
-    if conv is None or conv.current_uid != uid:
-        return
-    if lock.acquire(blocking=False):
-        lock.release()
     else:
-        # Still busy after the cap — the tool call has not returned. Report
-        # honestly so the user isn't left guessing (their message is preserved
-        # in history; the agent WILL still see it when the current turn ends).
-        conv.current_status = "⚠️ 当前工具调用仍未结束，你的消息已排队，稍后自动继续。"
-        conv.current_reasoning = f"（排队中）: {query}"
-        conv.execution_logs.append({
-            "time": datetime.now().isoformat(),
-            "message": "⚠️ 中断重定向排队超时（120s），当前工具调用仍未结束；消息已保留，轮次结束后自动继续。",
-        })
-        try:
-            (await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id))
-        except Exception:
-            pass
         return
     # Old thread exited — run the redirect as a normal turn (is_processing is
     # already held True by the queue path; run_agent_background keeps it True).
