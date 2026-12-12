@@ -178,6 +178,11 @@ def main(stage,timeout,mode='plot'):
     mount('-t','tmpfs','-o','size=96m,nosuid,nodev','tmpfs','.')
     os.chdir(root)
     root=Path('.')
+    # A node-local Python can live below /tmp. Mount its parent first so
+    # the interpreter remains visible through the read-only bind below.
+    for name in ('output','tmp'):
+        (root/name).mkdir()
+        mount('-t','tmpfs','-o','size=32m,nosuid,nodev,noexec','tmpfs',root/name)
     for path in ['/usr','/lib','/lib64',sys.prefix]:
         if Path(path).exists():bind(path,root/path.lstrip('/'))
     if mode=='data-online' and (root/'usr/bin').is_dir():
@@ -218,8 +223,6 @@ def main(stage,timeout,mode='plot'):
             raise ValueError('invalid task proxy socket identity')
         proxy_context=module.namespace_proxy_socket('work/'+socket_name)
         namespace_proxy_port=proxy_context.__enter__()
-    for name,size in [('output','32m'),('tmp','32m')]:
-        (root/name).mkdir();mount('-t','tmpfs','-o',f'size={size},nosuid,nodev,noexec','tmpfs',root/name)
     (root/'dev').mkdir()
     for name in ['null','urandom','zero']:
         (root/'dev'/name).touch();mount('--bind','/dev/'+name,root/'dev'/name)
