@@ -475,6 +475,15 @@ def batch_fetch_states(job_ids: Optional[List[str]] = None, ttl: float = BATCH_S
             for jid, value in states.items()}
 
 
+def _accounting_record(output: str, job_id: str):
+    """Read the submitted job itself; sacct also emits batch and extern steps."""
+    for row in output.splitlines():
+        fields = row.strip().split("|")
+        if len(fields) >= 4 and fields[0] == job_id:
+            return fields[1:4]
+    return None
+
+
 def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[str, Any]:
     """Check SLURM job status via squeue/sacct.
 
@@ -532,10 +541,9 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
     if status in ("", "UNKNOWN"):
         proc = _query_local([acct_cmd, "-j", job_id, "--format=JobIDRaw,State,Elapsed,NodeList", "-P", "-n", "--noheader"])
         if proc and proc.returncode == 0 and proc.stdout.strip():
-            fields = proc.stdout.strip().split("|")
-            status = fields[1] if len(fields) > 1 else status
-            elapsed = fields[2] if len(fields) > 2 else elapsed
-            node = fields[3] if len(fields) > 3 else node
+            record = _accounting_record(proc.stdout, job_id)
+            if record:
+                status, elapsed, node = record
 
     # 2b) LOCAL scontrol — works even when sacct's accounting storage is
     #     disabled (the common case here: "Slurm accounting storage is
@@ -572,7 +580,7 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
             _done = os.path.join(work_dir, "job.done")
             if os.path.isfile(_done):
                 _content = Path(_done).read_text(errors="ignore").strip()
-                if _content and job_id in _content:
+                if _content == job_id:
                     status = "COMPLETED"
                     node = node or "local"
         except Exception:
@@ -594,10 +602,9 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "") -> Dict[st
             remote_cmd = f"{acct_cmd} -j {shlex.quote(job_id)} --format=JobIDRaw,State,Elapsed,NodeList -P -n --noheader"
             proc = _query_remote(host, remote_cmd)
             if proc and proc.returncode == 0 and proc.stdout.strip():
-                fields = proc.stdout.strip().split("|")
-                status = fields[1] if len(fields) > 1 else status
-                elapsed = fields[2] if len(fields) > 2 else elapsed
-                node = fields[3] if len(fields) > 3 else node
+                record = _accounting_record(proc.stdout, job_id)
+                if record:
+                    status, elapsed, node = record
 
     result_host = host if host else "local"
 
