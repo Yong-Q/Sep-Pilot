@@ -27,11 +27,13 @@ The diagram shows the principal roles and data flow. A conversation does not nec
 
 ## Agent collaboration
 
-The lead agent proposes a plan based on the objective and coordinates with the user. The workflow runtime records node dependencies, plan versions, resource locks, attempts, and results; specialist roles execute nodes when their dependencies are ready. Monitoring and recovery roles use status and evidence to help diagnose failures, while analysis roles use completed outputs to create figures and reports. When a user changes the conditions, the system needs to distinguish results that can still be reused from work that requires another execution.
+The lead agent turns the research question into a directed acyclic graph (DAG). When it hands a step to a specialist, it saves the receiving role, the user's current conditions and the relevant evidence. A restarted conversation can resume with that specialist. If the user pauses a plan and changes a parameter, workers check the conversation and plan revision before claiming the next step.
 
-Callers can choose existing tools for a task; data processing and plotting can also use files permitted for that task in a Python sandbox. Sandbox execution, ordinary shell access, and scientific job submission are separate capabilities: use the interfaces and environment available in the deployment. Network access, installation of third-party dependencies, and persistent environments across tasks depend on deployment configuration and isolation. **Do not assume every installation or network scenario is available.**
+Independent nodes can run concurrently. For a Slurm calculation, the executor records the owner, scheduler, job ID and submission script. If the submission response times out, the workflow keeps the attempt open for reconciliation. A dependent reader advances when the job state and its recorded outputs support completion.
 
-Completion, numerical convergence, and physical validation are distinct. A successful program exit does not by itself prove convergence; retain the result and mark convergence as unverified when evidence is missing. Reports can include figures, references, or PDFs as requested. References can use titles, DOIs, or links obtained during the task; do not invent citations or unsupported comparisons. An image that opens successfully does not by itself validate a scientific conclusion.
+The agent that encounters a missing file can consult the task's source index and continue. Repeated failures can reach the supervisor and repair agent, which pass the coordinator a proposed change and the evidence needed to verify it. The operations panel shows which role has received the handoff.
+
+Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
 
 ## Quick start
 
@@ -40,7 +42,7 @@ The following starts a local development environment. Configure the model servic
 ### Backend
 
 ```bash
-git clone https://github.com/Yong-Q/Sep-Pilot.git
+git clone --branch autonomous-science-20261212 https://github.com/Yong-Q/Sep-Pilot.git
 cd Sep-Pilot
 python -m venv .venv
 source .venv/bin/activate
@@ -53,7 +55,9 @@ set +a
 uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-A deployment can also use `env/settings.json` for model service configuration; keep it local when it contains sensitive information. Services compatible with the Anthropic client are supported, subject to the provider, model name, and credentials supplied by the deployer. Installing an SDK alone does not grant every workflow tool-execution or network access.
+The backend accepts Anthropic-compatible model services configured through the environment or local `env/settings.json`. To use the Codex CLI provider, set `BIMEM_MODEL_PROVIDER=codex_cli` before starting the backend. The verified configuration used `BIMEM_CODEX_MODEL=gpt-6.2-sol` with medium reasoning effort. The backend account needs a signed-in Codex CLI, Node.js and Bubblewrap (`bwrap`) on its path.
+
+On a Linux backend configured for local sandbox execution, set `BIMEM_SANDBOX_ALLOW_LOCAL=1` to enable isolated data analysis and plotting outside a Slurm allocation. This allows the backend to generate a report from existing results. Network access is configured separately.
 
 ### Frontend
 
@@ -98,6 +102,17 @@ Slurm partitions, nodes, resource budgets, and software paths vary by site. Conf
 ## Results and validation
 
 Workflow job states, tool receipts, and files help trace result provenance. `prefinish` means a tool has returned and the result still needs subsequent checks; a failed or pending node should not be treated as complete. Assess report and figure contents, units, sources, and unverified items against the research question. A short test does not replace convergence or physical validation.
+
+### December 12, 2026 branch validation
+
+| Check | Observed result |
+|---|---|
+| UI and backend regressions | All 77 frontend tests passed and the production UI built successfully. A focused backend run passed 132 tests. The final sandbox run at `9a60231` passed all 32 selected data, figure and report tests. |
+| Concurrent edits | Five conversations completed ten dependent reads. The paused conversation used its revised parameter, and every node executed once. |
+| Browser recovery | Firefox submitted a task with a moved result file. The agent found the file and returned 2.75 mmol/g without user intervention. Removing a duplicate supervisor lookup reduced model calls from seven to five. The two runs took 98.29 s and 57.25 s respectively. |
+| Live Slurm workflow | Of ten CPU jobs, three completed, one was deliberately cancelled after starting and six reached their two-minute limit. The timed-out jobs kept their dependent reads blocked. Two of the completed jobs reran all six numerical checks in batches. Both readers verified the results and the DAG completed. |
+
+The Slurm test supplied numerical scripts and authorization. GPT planned the DAGs and reviewed the read receipts, and the native executor submitted and monitored the jobs. The timings above describe individual runs. The validation record includes each fix, its test scope and the intermediate full-suite failures. [Detailed branch validation](docs/autonomous-science-validation.md)
 
 Repository checks can be run with:
 
