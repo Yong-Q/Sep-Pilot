@@ -280,9 +280,14 @@ class TaskLineStore:
                 self._save()
 
     def supersede_plan_versions(self, line_id: str, current_version: int) -> None:
-        """Mark unfinished nodes from older plan versions as superseded."""
+        """Mark the current owner's unfinished nodes from older plans as superseded."""
         with self._lock, self._process_guard():
-            line = self._lines.get(str(line_id))
+            username, conv_id = _scope()
+            key = self._scoped_key(str(line_id), username, conv_id)
+            line = self._lines.get(key)
+            if line and ((username and username != line.get('username'))
+                         or (conv_id and conv_id != line.get('conv_id'))):
+                return
             if not line:
                 return
             changed = False

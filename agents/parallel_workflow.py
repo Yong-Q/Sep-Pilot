@@ -3997,18 +3997,22 @@ class ParallelWorkflow:
         # tool, even if an older TaskLine writer crashed while it still said
         # ``running``.
         leased = None
-        line_by_id = {item.get('step_id'): item for item in self._line().get('steps', [])}
+        line_by_id = None
         projection_reconciled = False
         fingerprints = {}
         for step_id, node in state.get('nodes', {}).items():
-            projected = line_by_id.get(step_id, {})
             safe_preflight_failure = (
                 node.get('status') == 'failed'
                 and node.get('dispatch_phase') == 'preflight'
                 and not node.get('tool_returned')
                 and not node.get('job_ids')
             )
-            if safe_preflight_failure and projected.get('status') in {'running', 'submitted', 'unconfirmed'}:
+            if not safe_preflight_failure:
+                continue
+            if line_by_id is None:
+                line_by_id = {item.get('step_id'): item for item in self._line().get('steps', [])}
+            projected = line_by_id.get(step_id, {})
+            if projected.get('status') in {'running', 'submitted', 'unconfirmed'}:
                 if leased is None:
                     all_state = self.store.snapshot()
                     leased = {(lease.get('workflow_id'), lease.get('step_id'))
