@@ -83,6 +83,8 @@ def test_real_handoff_dispatch_keeps_context_beyond_tool_history(tmp_path, monke
     lead = Agent(name="lead-orchestrator", functions=[handoff_to_analyst])
     args = {"task": "Compare the existing runs", "context": "The reference run is B; its final block was discarded."}
     received = []
+    snapshots = []
+    s._on_checkpoint = lambda state, reason: snapshots.append((reason, state))
     def next_turn(actor):
         if not received and actor.name == "lead-orchestrator":
             return SimpleNamespace(content=[ToolUseBlock(type="tool_use", id="native-handoff",
@@ -95,3 +97,9 @@ def test_real_handoff_dispatch_keeps_context_beyond_tool_history(tmp_path, monke
     assert len(received) == 1 and args["context"] in received[0]
     assert s.memory.tool_call_log[0]["call_id"] in received[0]
     assert s.memory.agent_history.count("lead-orchestrator → analyst") == 1
+    next_state = next(state for reason, state in snapshots if reason == 'after_batch_recovery')
+    assert next_state['current_agent'] == 'analyst'
+    resumed = make_session(tmp_path)
+    assert resumed.import_state(next_state)
+    assert resumed.current_agent.name == 'analyst'
+    assert args['context'] in resumed._handoff_context(resumed.current_agent.name)

@@ -6153,10 +6153,11 @@ class Session:
             except Exception as _rn_e:
                 print(f"  ⚠️ react-guard pass failed: {_rn_e}", flush=True)
 
-            self._checkpoint('after_batch_recovery')
+            # Checkpoint after applying the handoff so restoration sees its recipient.
 
             # If waiting for user input, break out of loop to wait for reply()
             if self._waiting_for_user_input:
+                self._checkpoint('after_batch_recovery')
                 break
 
             # Apply pending handoff chain (deferred from tool execution)
@@ -6215,6 +6216,8 @@ class Session:
                         'goal_version': self.goal_contract.version, 'agent': agent.name,
                         'nodes': [n for n in line.get('steps', []) if n.get('agent') and resolve_agent(n['agent']).name == agent.name],
                     }
+
+            self._checkpoint('after_batch_recovery')
 
             # No forced handoff reminders — let the agent decide
 
