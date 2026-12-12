@@ -1178,8 +1178,10 @@ async def conversation_events(request: Request, conv_id: str, username: str = De
         while not await request.is_disconnected():
             current = _workflow_events.revision(username, conv_id)
             if revision != current:
+                # A later revision may arrive while the projection is being built.
+                # Leave it pending for the next iteration.
+                revision = current
                 workflow = await _workflow_state_async(conv)
-                revision = _workflow_events.revision(username, conv_id)
                 payload = {
                     'revision': revision,
                     'conv_id': conv_id,
