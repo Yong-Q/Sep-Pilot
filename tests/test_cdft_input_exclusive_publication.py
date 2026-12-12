@@ -67,17 +67,32 @@ def test_execution_time_collision_preserves_evidence_created_after_preflight(tmp
     assert (out/'one.dat').read_text()=='late evidence'
 
 
-def test_concurrent_native_writers_have_one_winner_and_no_overwrite(tmp_path,generator,monkeypatch):
-    source=sources(tmp_path,'one');out=tmp_path/'out';parse=generator._parse_cif_tokens;barrier=threading.Barrier(2)
-    def synchronized(lines):barrier.wait(timeout=5);return parse(lines)
-    monkeypatch.setattr(generator,'_parse_cif_tokens',synchronized)
-    def run():
-        try:invoke(generator,source,out);return 'created'
-        except FileExistsError:return 'collision'
-    with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(lambda _:run(),range(2)))
-    assert sorted(results)==['collision','created']
-    assert (out/'one.dat').read_text().startswith('water')
-
+@pytest.mark.parametrize('temperatures', [(298, 298), (298, 310)])
+def test_concurrent_native_writers_have_one_winner_and_no_overwrite(tmp_path, generator, monkeypatch, temperatures):
+    source = sources(tmp_path, 'one')
+    out = tmp_path / 'out'
+    parse = generator._parse_cif_tokens
+    barrier = threading.Barrier(2)
+    def synchronized(lines):
+        barrier.wait(timeout=5)
+        return parse(lines)
+    monkeypatch.setattr(generator, '_parse_cif_tokens', synchronized)
+    def run(temperature):
+        try:
+            result = generator.generate_cdft_inputs(source, ["CO2"], temperature, [0.0000243],
+                                                    output_dir=out, framework_charge=False)
+        except FileExistsError:
+            return 'collision', None
+        return ('reused' if result.reused_existing_inputs else 'created'), result.manifest['items'][0]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(run, temperatures))
+    import hashlib
+    digest = hashlib.sha256((out / 'one.dat').read_bytes()).hexdigest()
+    assert sorted(state for state, _ in outcomes) == sorted([
+        'created', 'reused' if temperatures[0] == temperatures[1] else 'collision'])
+    for state, fact in outcomes:
+        if state != 'collision':
+            assert fact['sha256'] == digest
 
 
 @pytest.mark.parametrize('existing',[False,True])
