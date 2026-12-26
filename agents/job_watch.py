@@ -480,6 +480,12 @@ class JobWatch:
                     cur.pop('resource_warning',None)
                 if terminal and failed and not cur.get("notified"):
                     cur["diagnosis"] = st.get("diagnosis") or {}
+                if terminal and not failed and state.upper() in {"UNKNOWN", "UNCONFIRMED", ""}:
+                    # Persist backoff together with the state: list() can reload
+                    # the watch file while TaskLine is syncing.
+                    cur["unconfirmed_next_poll"] = time.time() + 300
+                else:
+                    cur.pop("unconfirmed_next_poll", None)
                 # TaskLine sync releases this lock. A concurrent get/list reloads
                 # from disk, so publish the terminal record before that handoff.
                 self._save()
@@ -502,13 +508,6 @@ class JobWatch:
                         output_files=_cc if _cc else None)
                 else:
                     # UNKNOWN / UNCONFIRMED terminal — keep the step open, flag it.
-                    with self._lock:
-                        cur = self._jobs.get(job_id)
-                        if cur is not None:
-                            # Scheduler accounting may be unavailable. Avoid a
-                            # permanent 5-second hot loop while retaining periodic
-                            # rechecks in case a job.done/result artifact appears.
-                            cur["unconfirmed_next_poll"] = time.time() + 300
                     _get_taskline().mark_job_done(
                         job_id, done=False, state=state, failed=False,
                         output_files=rec.get("charged_cifs") or None)

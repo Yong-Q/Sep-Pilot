@@ -174,3 +174,21 @@ def test_confirmation_of_requested_stop_skips_solver_diagnosis(tmp_path, monkeyp
     assert notice['diagnosis'] == {} and '故障' not in notice['message']
     assert watch.cancel('9123', control_root=tmp_path)['cancelled']
     assert watch.drain_notifications() == []
+
+
+def test_unconfirmed_backoff_survives_list_during_task_sync(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agents import task_line
+    path = str(tmp_path / "watch.json")
+    watch = JobWatch(watch_file=path)
+    watch.register("123", conv_id="test", username="user")
+    calls = []
+    monkeypatch.setattr(slurm, "batch_fetch_states", lambda *_: {})
+    def unknown(job_id, **kwargs):
+        calls.append(job_id)
+        return dict(status="UNKNOWN", terminal=True, failed=False)
+    monkeypatch.setattr(slurm, "check_job_status", unknown)
+    monkeypatch.setattr(task_line, "get_store", lambda: SimpleNamespace(mark_job_done=lambda *a, **kw: watch.list()))
+    watch._poll_once()
+    JobWatch(watch_file=path)._poll_once()
+    assert calls == ["123"]
