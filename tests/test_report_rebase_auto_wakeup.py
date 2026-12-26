@@ -100,3 +100,25 @@ def test_outbox_batches_only_successful_emissions(tmp_path, monkeypatch):
     rt.flush_events()
     rt.flush_events()
     assert commits == [["a", "b"], ["c", "d"]]
+
+
+def test_resource_monitor_without_candidates_skips_task_line():
+    rt = object.__new__(pw.ParallelWorkflow)
+    rt.main = SimpleNamespace(_on_resource_review=True, _pending_workflow_patch=None,
+                              _awaiting_plan_approval=False, goal_contract=SimpleNamespace(execution_authorized=True))
+    rt.futures = {}
+    rt._recover_resource_review_epochs({"nodes": {"done": {"status": "succeeded"}}})
+
+
+def test_duplicate_job_watch_update_does_not_rewrite_task_line(tmp_path):
+    from agents.task_line import TaskLineStore
+
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps({"task": {"steps": [{"job_ids": ["12"]}]}}))
+    store = TaskLineStore(str(path))
+    store.mark_job_done("12", False, "UNKNOWN")
+    original = path.stat()
+    store.mark_job_done("12", False, "UNKNOWN")
+    assert path.stat().st_ino == original.st_ino
+    store.mark_job_done("12", True, "COMPLETED")
+    assert json.loads(path.read_text())["task"]["steps"][0]["done"]

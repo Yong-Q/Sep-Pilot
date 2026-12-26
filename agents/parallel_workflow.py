@@ -2719,6 +2719,9 @@ class ParallelWorkflow:
                 or self.main._pending_workflow_patch or self.main._awaiting_plan_approval
                 or not self.main.goal_contract.execution_authorized):
             return
+        if not any(node.get("status") == "needs_resources" and step_id not in self.futures
+                   for step_id, node in state.get("nodes", {}).items()):
+            return
         line = self._line()
         if ((line.get('username'), line.get('conv_id')) != (self.username, self.conv_id)
                 or line.get('plan_version') != self.main.goal_contract.approved_plan_version):

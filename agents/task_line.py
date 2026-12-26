@@ -262,6 +262,8 @@ class TaskLineStore:
                     _ids = st.get("job_ids", []) or []
                     if job_id in _ids or _norm in _ids or \
                        any(normalize_job_id(x) == _norm for x in _ids):
+                        before = (st.get('job_states', {}).get(_norm), st.get('done'),
+                                  st.get('status'), st.get('note'), st.get('output_files'))
                         states = st.setdefault('job_states', {})
                         states[_norm] = {'done': bool(done), 'failed': bool(failed), 'state': state}
                         all_done = bool(_ids) and all(states.get(normalize_job_id(j), {}).get('done') for j in _ids)
@@ -274,6 +276,8 @@ class TaskLineStore:
                             st["note"] = f"job {job_id} → {state}"
                         if output_files:
                             st["output_files"] = sorted(set(st.get("output_files", []) + output_files))
+                        if before == (states[_norm], st['done'], st['status'], st.get('note'), st.get('output_files')):
+                            continue
                         touched = True
                         line['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
             if touched:
