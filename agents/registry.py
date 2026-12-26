@@ -21,7 +21,7 @@ import csv
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from . import slurm
+from . import slurm, membrane
 from .config import AgentConfig, get_config
 from .ml_templates import build_ml_template, plan_active_learning, native_dataset_planner_mismatch
 from typing import Any, Callable, Dict, List, Optional
@@ -176,6 +176,8 @@ class ToolRegistry:
         if not isinstance(params, dict):
             return ['tool arguments must be a JSON object']
         issues: List[str] = []
+        if name in membrane.ADAPTERS:
+            issues.extend(membrane.argument_issues(name, params))
         # ``charge_method`` was a misleading public name: Ewald/Wolf select
         # the RASPA electrostatics summation algorithm; they do not assign
         # framework charges.  Accept persisted legacy nodes by normalizing the
@@ -2419,15 +2421,23 @@ def _exec_write_file(p: Dict[str, Any]) -> Any:
         content = p.get("content", "")
         mode = p.get("mode", "write")  # write | append
         fp.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "append":
-            with fp.open("a", encoding="utf-8") as f:
-                f.write(content if content.endswith("\n") else content + "\n")
-            action = "appended to"
-        else:
-            with fp.open("w", encoding="utf-8") as f:
-                f.write(content)
-            action = "wrote"
-        return {"status": "ok", "action": action, "path": str(fp), "bytes": len(content.encode("utf-8"))}
+        append = mode == "append"
+        with fp.open("a" if append else "w", encoding="utf-8") as f:
+            f.write(content)
+            if append and not content.endswith("\n"):
+                f.write("\n")
+            # Stabilize the shared filesystem before the DAG records mtime.
+            # Legacy report receipts may have only size and timestamp evidence.
+            f.flush()
+            os.fsync(f.fileno())
+            written = os.fstat(f.fileno())
+        action = "appended to" if append else "wrote"
+        data = content.encode("utf-8")
+        receipt = {"status": "ok", "action": action, "path": str(fp), "bytes": len(data)}
+        if not append and written.st_size == len(data):
+            receipt["file_identity"] = {"device": written.st_dev, "inode": written.st_ino,
+                                        "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        return receipt
     except Exception as e:
         return {"error": str(e)}
 
@@ -3845,11 +3855,11 @@ _SCHEMAS = {
         },
     },
     "record_workflow_draft": {
-        "description": "Persist the complete research DAG from inputs through validation/analysis and the user's final deliverable before presenting or compiling it. Never save only the next runnable step. Drafts never execute; use propose_workflow_patch once to compile every draft node, then use versioned patches only for real runtime repairs.",
+        "description": "Persist the complete research DAG. Supply full arguments when known to compile by draft_version. For chat answers, express verification, interpretation and delivery in completion_criteria. Use report nodes for requested file deliverables. Never save only the next runnable step. Drafts never execute; use propose_workflow_patch once to compile every draft node, then use versioned patches only for real runtime repairs.",
         "schema": {"type":"object","properties":{"completion_criteria":{"type":"string","minLength":1,"description":"Concrete final artifact/conclusion that makes the whole user request complete, not merely the next stage."},"nodes":{"type":"array","minItems":1,"items":{
             "type":"object","properties":{"step_id":{"type":"string","minLength":1},"description":{"type":"string","minLength":1},
             "agent":{"type":"string","minLength":1},"tool":{"type":"string","minLength":1},"depends_on":{"type":"array","items":{"type":"string"}},
-            "arguments":{"type":"object"},"missing_parameters":{"type":"array","items":{"type":"string"}},
+            "arguments":{"type":"object"},"missing_parameters":{"type":"array","description":"Unresolved scientific choices requiring user input only. Omit for schema discovery, path binding, review or runtime outputs.","items":{"type":"string"}},
             "input_bindings":INPUT_BINDINGS_SCHEMA,
             "expected_outputs":{"type":"array","items":OUTPUT_SCHEMA},"resource_locks":{"type":"array","items":{"type":"string"}}},
             "required":["step_id","description","agent","depends_on"],"additionalProperties":False}}},"required":["completion_criteria","nodes"],"additionalProperties":False}},
@@ -3949,7 +3959,7 @@ _SCHEMAS = {
         "schema":{"type":"object","properties":{"step_id":{"type":"string","minLength":1},"timeout_seconds":{"type":"integer","minimum":1},"walltime":{"type":"string","pattern":"^[0-9]+:[0-5][0-9]:[0-5][0-9]$"}},"required":["step_id","timeout_seconds","walltime"],"additionalProperties":False},
     },
     "inspect_workflow_result": {
-        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Currently GCMC is supported; unsupported tools remain explicit. Block count does not establish convergence.",
+        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports GCMC, cDFT submit, membrane inverse design and membrane model inference. Block count does not establish convergence.",
         "schema": {"type": "object", "properties": {"step_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["step_id"], "additionalProperties": False},
     },
     "inspect_runtime": {
@@ -4048,6 +4058,7 @@ _SCHEMAS = {
         "schema": {"type": "object", "properties": {
             "base_version": {"type": "integer", "minimum": 0},
             "reason": {"type": "string", "minLength": 10},
+            "draft_version": {"type":"integer","minimum":1,"description":"Compile the entire current initial draft by version when it already contains complete arguments. Use base_version 0, omit changes. Normal approval and validation apply."},
             "changes": {"type": "array", "minItems": 1, "items": {
                 "type": "object", "properties": {
                     "operation": {"type": "string", "enum": ["upsert", "remove"]},
@@ -4064,7 +4075,7 @@ _SCHEMAS = {
                     }, "required": ["agent", "tool", "arguments", "depends_on", "expected_outputs"]},
                 }, "required": ["operation", "step_id"],
             }},
-        }, "required": ["base_version", "reason", "changes"]},
+        }, "required": ["base_version", "reason"], "oneOf": [{"required":["changes"]},{"required":["draft_version"]}]},
     },
     "execute_workflow": {
         "description": "Main chat only: schedule the exact user-approved DAG. Independent nodes use isolated Sessions and global resource leases; no legacy-job redispatch.",
@@ -5089,6 +5100,18 @@ _EXECUTORS = {
     "download_scientific_file": _exec_download_scientific_file,
     "analyze_diffusion_msd": _exec_analyze_diffusion_msd,
 }
+
+
+_SCHEMAS["lookup_membrane_seed"] = {
+    "description": "Read the configured COF seed catalog to check an exact identifier and suggest close names. A suggestion never changes the scientific target.",
+    "schema": {"type": "object", "properties": {"seed": {"type": "string", "minLength": 1, "maxLength": 256}},
+               "required": ["seed"]},
+}
+_EXECUTORS["lookup_membrane_seed"] = membrane.lookup_seed
+
+for _tool_name, _contract in membrane.schemas():
+    _SCHEMAS[_tool_name] = _contract
+    _EXECUTORS[_tool_name] = lambda p, name=_tool_name: membrane.submit(name, p)
 
 
 def _build_default_registry() -> ToolRegistry:

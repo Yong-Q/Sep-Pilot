@@ -223,6 +223,16 @@ def expand_parallel_report_nodes(changes, conversation_root, existing_steps=(), 
             node['report_role'] = 'assembly'
             expanded.append(change)
             continue
+        from .membrane import ADAPTERS
+        source_tools = {proposed_by_id.get(key, existing_by_id.get(key, {})).get("tool")
+                        for key in sources}
+        # Model receipts already carry paired rows, units, thresholds and
+        # checksums. Keep them together for cross-model comparison, avoiding
+        # one extra author call per source and repeated JSON table projections.
+        if (source_tools & set(ADAPTERS) and source_tools <= {*ADAPTERS, "generate_result_figures"}
+                and not arguments.get("report_mode") and report_id not in existing_by_id):
+            expanded.append(change)
+            continue
         fragment_ids = []
         generated_ids = []
         original_dependencies = list(node.get('depends_on', []))

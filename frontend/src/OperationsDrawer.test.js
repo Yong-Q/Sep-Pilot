@@ -157,3 +157,14 @@ test('shows verification requested by recovery without exposing payloads or unkn
   expect(rows.map(row => row.textContent)).toEqual(['执行回执待核对暂无回执暂无回执', '恢复条件待核对处理中待接收']);
   expect(container.textContent).not.toContain('private unrelated content');
 });
+
+test.each([
+  ['ml_membrane_design', '膜材料逆向设计'],
+  ['ml_membrane_surrogate', '吸附与扩散代理模型'],
+  ['ml_unimof_predict', 'Uni-MOF 吸附预测'],
+])('shows a readable DAG label for %s when the plan omits a description', (tool, label) => {
+  const plan = workflow();
+  plan.graph_projection.nodes[0] = { step_id: 'first', contract: { tool }, status: 'pending' };
+  render(plan);
+  expect(container.querySelector('.runtime-inspector-head b').textContent).toBe(label);
+});

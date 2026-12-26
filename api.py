@@ -1477,6 +1477,7 @@ async def _review_answer_delivery(conv, event):
             reviewer.client = reviewer.client.with_options(timeout=60, max_retries=0)
             reviewer.goal_contract = GoalContract.from_dict(actor.goal_contract.to_dict())
             reviewer._current_line_id = actor._current_line_id
+            reviewer._runtime_snapshot = getattr(actor, '_runtime_snapshot', None)
             reviewer._evidence_root = actor._evidence_root
             reviewer._chain_state_is_primary = False
             reviewer._on_interrupt_requested = lambda: (conv.session is not actor
@@ -3046,7 +3047,13 @@ def _review_resources(conv, request):
     import copy
     root = session_root(conv.conv_id,conv.username)
     lock=ConversationLock(root/'resource_review.lock')
-    if not lock.acquire(blocking=False):
+    from agents.membrane import ADAPTERS
+    nodes = request.get("nodes") or []
+    # Native model sizing performs a quick inventory lookup. Queue briefly
+    # behind a sibling review instead of releasing and reclaiming the DAG node.
+    bounded = nodes and all(n.get("tool") in ADAPTERS for n in nodes)
+    acquired = lock.acquire(timeout=2) if bounded else lock.acquire(blocking=False)
+    if not acquired:
         return {'status': 'review_busy', 'review_in_progress': True, 'retryable': True,
                 'retry_after_seconds': 5,
                 'reason': 'resource agent is already reviewing this session; wait for that review without consuming a failed-review attempt'}
@@ -3194,10 +3201,10 @@ async def _supervise_lifecycle_event(conv, event):
             from agents.watch_context import set_context, clear_context
             set_context(conv.username, conv.conv_id, 'supervisor', conv.session._current_line_id)
             try:
-                if event['kind'] in {'job_pending_warning','job_completed'}:
+                if event['kind'] == 'job_pending_warning':
                     resource_receipt=_review_resources(conv,{'kind':event['kind'],'job_id':event['payload']['job']['job_id'],
                         'pending_reason':event['payload']['notification'].get('pending_reason'),
-                        'instruction':'Review actual exit/return state for a completed job, or constraints for a pending job; only report facts, never cancel/update/resubmit. Result acceptance belongs to the scientific owner.'})
+                        'instruction':'Review pending job constraints using current scheduler facts. Never cancel, update or resubmit.'})
                     event['payload']['resource_review']=resource_receipt
                     event['payload']['requires_user']=resource_receipt.get('status') == 'needs_user'
                 observer = _ensure_supervisor(conv)
@@ -3557,7 +3564,19 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
                 for receiver in ('supervisor','main_chat'):
                     await _durable_io(store.receipt,event['event_id'],receiver,'delivered',proof)
                 continue
-        from agents.lifecycle import superseded_runtime_event
+        from agents.lifecycle import answered_decision, native_progress_receipt, superseded_runtime_event
+        if answered_decision(event, conv.session):
+            for receiver in ("supervisor", "main_chat"):
+                if event.get(receiver) in {"pending", "retry", "waiting_user"}:
+                    await _durable_io(store.receipt, event["event_id"], receiver, "obsolete",
+                                      {"reason": "An authenticated reply already resolved this question."})
+            continue
+        progress = native_progress_receipt(event, runtime_state)
+        if progress:
+            for receiver in ("supervisor", "main_chat"):
+                if event.get(receiver) in {"pending", "retry"}:
+                    await _durable_io(store.receipt, event["event_id"], receiver, "delivered", progress)
+            continue
         if superseded_runtime_event(event, runtime_state):
             for receiver in ('main_chat', 'supervisor'):
                 if event.get(receiver) not in {'delivered', 'obsolete'}:

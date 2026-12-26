@@ -12,7 +12,9 @@ import re
 
 from .state_io import json_transaction
 
-SUBMISSION_TOOLS = frozenset({'ml_active_learning', 'generate_structure', 'run_external_potential', 'build_guest_forcefield', 'run_isotherm_chain', 'run_henry_chain', 'ml_train', 'run_string_tst', 'run_henry', 'run_pore_analysis', 'run_pacman_charge', 'ml_predict', 'run_gcmc_batch', 'submit_job', 'run_gcmc_isotherm', 'run_xtb_optimize', 'run_md_optimize', 'run_ga_optimization'})
+from .membrane import ADAPTERS as MEMBRANE_TOOLS
+
+SUBMISSION_TOOLS = frozenset(MEMBRANE_TOOLS) | frozenset({'ml_active_learning', 'generate_structure', 'run_external_potential', 'build_guest_forcefield', 'run_isotherm_chain', 'run_henry_chain', 'ml_train', 'run_string_tst', 'run_henry', 'run_pore_analysis', 'run_pacman_charge', 'ml_predict', 'run_gcmc_batch', 'submit_job', 'run_gcmc_isotherm', 'run_xtb_optimize', 'run_md_optimize', 'run_ga_optimization'})
 FAILURE_STATES = {'FAILED', 'CANCELLED', 'TIMEOUT', 'OUT_OF_MEMORY', 'NODE_FAIL', 'REJECTED', 'FATAL'}
 
 

@@ -74,9 +74,9 @@ class WorkflowReviewStage:
         from .workflow_user_control import workflow_control_current
         node=state.get('nodes',{}).get(step,{})
         contract=node.get('contract',{})
-        supported=(contract.get('tool') in {'run_gcmc_isotherm','run_gcmc_batch'}
-            or contract.get('tool')=='run_cdft' and contract.get('arguments',{}).get('action')=='submit')
-        if not supported:return False
+        from .workflow_result_inspection import native_inspection_kind
+        if native_inspection_kind(contract) is None:
+            return False
         future=rt.futures.get(step)
         if future is not None and not future.done():return False
         approved=[item for item in goal.get('approved_nodes',[]) if item.get('step_id')==step]

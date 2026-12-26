@@ -208,3 +208,37 @@ def test_native_owner_control_rechecked_after_final_stat_io(completed_gcmc,monke
     monkeypatch.setattr(native,'proof_files_unchanged',pause)
     with pytest.raises(ValueError):rt.revalidate_outputs('gcmc',None,expected_token=token,control_valid=lambda:valid['value'])
     assert rt.snapshot()['nodes']['gcmc']['contract']['expected_outputs'][0]['kind']=='directory'
+
+
+
+@pytest.mark.parametrize('change', ['time', 'content', 'inode', 'directory'])
+def test_repair_handles_timestamp_drift_only_on_rehashed_files(completed_gcmc, monkeypatch, change):
+    runtime, output, _ = completed_gcmc
+    read = runtime._gcmc_result_repair_proof
+    reads = []
+
+    def simulate_drift(*args, **kwargs):
+        proof = read(*args, **kwargs)
+        if not reads:
+            case = proof['native']['cases'][0]
+            if change == 'time':
+                case['data']['mtime_ns'] += 1000
+                proof['execution_evidence_fact']['ctime_ns'] += 1000
+            elif change == 'content':
+                output.write_text(DATA.replace('2.75', '2.76'))
+            elif change == 'inode':
+                replacement = output.with_suffix('.replacement')
+                replacement.write_bytes(output.read_bytes())
+                replacement.replace(output)
+            else:
+                case['output_directory']['mtime_ns'] += 1000
+        reads.append(proof)
+        return proof
+
+    monkeypatch.setattr(runtime, '_gcmc_result_repair_proof', simulate_drift)
+    if change == 'time':
+        runtime.revalidate_outputs('gcmc', None)
+        assert len(reads) >= 2
+    else:
+        with pytest.raises(ValueError, match='proof changed'):
+            runtime.revalidate_outputs('gcmc', None)

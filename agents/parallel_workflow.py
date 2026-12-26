@@ -19,12 +19,13 @@ from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 
 from .goal_contract import GoalContract
+from .membrane import ADAPTERS as MEMBRANE_TOOLS
 from .recovery import RecoveryGate, failure_reason, input_fingerprint, is_submission, result_object, tool_failure_reason, execution_deferred
 from .state_io import json_transaction, write_checkpoint, compact_checkpoint_evidence, apply_evidence_references
 from .workflow_patch import patched_graph
 from .output_contract import output_path, artifact_fact
 
-READ_ONLY = frozenset({'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
+READ_ONLY = frozenset({'lookup_membrane_seed', 'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
 KINDS = {'generate_structure': 'structures', 'run_pacman_charge': 'charged',
     'stage_cif_subset': 'structures', 'analyze_gcmc_screening': 'gcmc_analysis',
     'run_henry': 'gcmc', 'run_gcmc_isotherm': 'gcmc', 'run_gcmc_batch': 'gcmc',
@@ -136,7 +137,11 @@ def _verify_local_restoration(state, step_id, root, goal):
               else verify_returned_readonly)
     proof = verify(observed, step_id, root, approved_goal=goal)
     if proof['proof_sha256'] != restoration.get('proof_sha256'):
-        raise ValueError('restored source or native files changed before acceptance')
+        from .report_recovery import matches_legacy_readonly_proof
+        if not matches_legacy_readonly_proof(proof, restoration.get('proof_sha256')):
+            raise ValueError('restored source or native files changed before acceptance')
+        # Existing immutable validation dossiers still reference the old digest.
+        proof['proof_sha256'] = restoration['proof_sha256']
     return proof
 
 
@@ -661,6 +666,9 @@ def artifact_base(node, project_root, conversation_root, result=None):
 
 def execution_fingerprint(node, main):
     """Conservative cache identity: actual inputs plus executor/solver sources."""
+    if node['tool'] in MEMBRANE_TOOLS:
+        # Site model bundles are external to the generic executor fingerprint.
+        return None
     if node['tool'] in {'generate_scientific_report','generate_result_figures'}:
         # LLM environment/model response is not a complete reusable result cache.
         # Preserve scripts/source and report receipts, but never coarse-fallback.
@@ -754,7 +762,7 @@ def resources_for(node, project_root, conversation_root):
         source = args.get('path') if tool == 'read_file' else None
         is_read_source = source and path(source) == 'path:' + str(target)
         add('path:' + str(target), 'read' if is_read_source else 'write')
-    explicit_scoped = (tool in {'run_cdft', 'run_xtb_optimize', 'generate_structure', 'build_guest_forcefield',
+    explicit_scoped = (tool in {*MEMBRANE_TOOLS, 'run_cdft', 'run_xtb_optimize', 'generate_structure', 'build_guest_forcefield',
                                 'run_gcmc_batch', 'stage_cif_subset', 'analyze_gcmc_screening', 'submit_job'}
                        and any(args.get(key) for key in ('job_work_dir', 'output_dir', 'work_dir')))
     if tool not in READ_ONLY and tool != 'write_file' and not explicit_scoped:
@@ -2420,7 +2428,7 @@ class ParallelWorkflow:
     def prepare_cdft_partial_recovery(self,step_id,timeout_seconds,walltime,*,control_source,
             authority_role,operations_authority=None,expected_token=None,control_valid=None,allow_paused=False):
         """Prepare an authorized timeout-only subset, without resetting or dispatching."""
-        from .cdft_partial_recovery import prove_completed_attempt,prove_timeout_subset,stage_recovery,bind_downstream_proposal
+        from .cdft_partial_recovery import prove_completed_attempt,prove_timeout_subset,stage_recovery,bind_downstream_proposal,same_attempt_files
         from .control_policy import require_user_control_source,controller_authorized
         from .report_recovery import _same
         main=self.main;goal=copy.deepcopy(main.goal_contract.to_dict());state=self.snapshot()
@@ -2473,7 +2481,7 @@ class ParallelWorkflow:
         result=stage_recovery(proof,self.root,timeout_seconds,walltime,control_source=source,wait_job_ids=waiting)
         current()
         repeated,latest_waiting=prove()
-        if not _same(repeated,proof) or waiting!=latest_waiting:
+        if not same_attempt_files(repeated,proof) or waiting!=latest_waiting:
             raise ValueError('native timeout or sibling scheduler evidence changed during preparation')
         current()
         return bind_downstream_proposal(result,state,step_id)
@@ -3068,6 +3076,11 @@ class ParallelWorkflow:
             if s['step_id'] in changed_upstream_jobs:
                 continue
             unchanged_artifacts = prior.get('artifacts', {}) == self._artifacts(prior['contract'], prior.get('result', {})) if prior else False
+            if prior.get('contract', {}).get('tool') in {'write_file', 'generate_scientific_report'}:
+                from .output_contract import verified_write_artifact
+                identity_match = verified_write_artifact(prior, self.root, prior.get('artifacts', {}))
+                if identity_match is not None:
+                    unchanged_artifacts = identity_match
             # A verified scheduler result is an existing scientific result, not
             # a request to recompute it when unrelated SDK source changes.
             # Reuse requires an identical scientific contract, immutable output
@@ -3674,6 +3687,17 @@ class ParallelWorkflow:
             linked_output_evidence |= any(target in str(value) for target in targets for value in call.get('params',{}).values())
             if call['tool']=='run_cdft' and call['params'].get('action')!='collect':raise ValueError('submission is not result validation')
             if call['tool']=='run_bash' and failure_reason(call.get('result')):raise ValueError('shell verification failed')
+        membrane_facts = None
+        if node['contract']['tool'] in MEMBRANE_TOOLS:
+            from .membrane_results import verify
+            finish_actor = self.main
+            control_goal = copy.deepcopy(self.main.goal_contract.to_dict())
+            control_uid = getattr(self.main, "_api_turn_id", None)
+            control_state = self.snapshot()
+            control_pause_revision = control_state.get("user_pause_revision", 0)
+            membrane_facts = verify(self.root, node)
+            if membrane_facts != node['validation_dossier']['method_facts'].get('membrane_native'):
+                raise ValueError('Membrane result changed after validation')
         gcmc_native = None
         if node['contract']['tool'] in {'run_gcmc_isotherm','run_gcmc_batch'}:
             from .gcmc_results import require_current_gcmc_contract
@@ -3796,7 +3820,12 @@ class ParallelWorkflow:
         verification={'evidence_call_ids':validation_call_ids,'conclusion':conclusion,
                       'verified_at':time.time(),'owner':node['contract']['agent']}
         if review_evidence is not None:verification['scientific_owner_review']=copy.deepcopy(review_evidence)
-        if cdft_completion or gcmc_native is not None:
+        if cdft_completion or gcmc_native is not None or membrane_facts is not None:
+            completion_status = cdft_completion["completion_status"] if cdft_completion else "native_gcmc_contract_verified"
+            if membrane_facts is not None:
+                completion_status = "membrane_receipt_verified"
+                verification.update(membrane_result_sha256=membrane_facts["sources"][1]["sha256"],
+                                    physical_validation=False)
             if gcmc_native is not None:
                 verification.update(native_gcmc_contract_verified=True,native_contract_schema=gcmc_native['schema_version'],
                     statistical_convergence_established=False)
@@ -3805,6 +3834,8 @@ class ParallelWorkflow:
                 successful_materials=cdft_completion['successful_materials'],failed_items=cdft_completion['failed_items'],
                 native_dossier_sha256=dossier_fact['sha256'])
             manifest=node_path_manifest(node['contract'],self.main.config.project_root,self.root,node.get('result',{}),node.get('result_ref'))
+            if membrane_facts is not None:
+                manifest["output_files"] = sorted(facts)
             final_fields={'node_verification':verification,'artifacts':facts,'path_manifest':manifest,
                           'execution_fingerprint':execution_fingerprint(node['contract'],self.main)}
             def control_valid():
@@ -3830,6 +3861,8 @@ class ParallelWorkflow:
                                     return False
                             finally:os.close(fd)
                     if review_valid is not None:return review_valid() is True
+                    if membrane_facts is not None:
+                        return verify(self.root, node) == membrane_facts
                     if gcmc_native is not None:
                         return (require_current_gcmc_contract(base,node['contract']['tool'],gcmc_arguments,
                             native_receipt=result_object(node.get('result',{}))) == gcmc_native
@@ -3848,11 +3881,11 @@ class ParallelWorkflow:
                 RecoveryGate(path=self.root/'recovery_state.json').accept_result(node['recovery_key'],
                     {'artifacts':facts,'execution_call_id':node.get('result_ref',{}).get('call_id')})
             self._step(step_id,status='completed',done=True,output_files=manifest['output_files'],path_manifest=manifest,
-                validation={'output_contract':'passed','runtime_token':node['token'],'completion_status':cdft_completion['completion_status']if cdft_completion else 'native_gcmc_contract_verified'})
+                validation={'output_contract':'passed','runtime_token':node['token'],'completion_status':completion_status})
             self._materialize_runtime_bindings()
             self._emit('worker_completed',{'step_id':step_id,'result_ref':node.get('result_ref'),
                 'evidence_call':node.get('evidence_call'),'origin_goal_version':node['origin_goal_version'],
-                'completion_status':cdft_completion['completion_status']if cdft_completion else 'native_gcmc_contract_verified',
+                'completion_status':completion_status,
                 'failed_items':cdft_completion['failed_items']if cdft_completion else [],
                 'runtime_completed':self.snapshot()['status']=='completed'},node['token']+':completed')
         else:
@@ -4955,7 +4988,7 @@ class ParallelWorkflow:
     def _repair_gcmc_result_contract(self,step_id,expected_outputs,*,expected_token=None,control_valid=None):
         from .output_contract import normalize_output
         from .report_recovery import _same
-        from .gcmc_results import proof_files_unchanged
+        from .gcmc_results import proof_files_unchanged, repair_proof_identity
         state=self.snapshot();node=state['nodes'][step_id];token=node['token']
         def check_control():
             if (expected_token is not None and expected_token!=token
@@ -4998,8 +5031,11 @@ class ParallelWorkflow:
                     or _approval_digest(self.main.goal_contract.to_dict())!=proof['approval_sha256']
                     or _approval_digest(workflow.get('goal_contract',{}))!=proof['approval_sha256']):
                 raise ValueError('GCMC repair scope, pause or ownership changed before commit')
-            if not _same(self._gcmc_result_repair_proof(step_id,token),proof):
+            fresh = self._gcmc_result_repair_proof(step_id, token)
+            if not _same(repair_proof_identity(fresh), repair_proof_identity(proof)):
                 raise ValueError('GCMC native result proof changed before commit')
+            # Pin the final no-follow stat and persisted metadata to the latest read.
+            proof = fresh
             check_control()
             if (_approval_digest(self.main.goal_contract.to_dict())!=proof['approval_sha256']
                     or self.main._pending_workflow_patch or self.main._awaiting_plan_approval

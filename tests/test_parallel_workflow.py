@@ -462,6 +462,10 @@ def test_parallel_report_assembles_current_fragments_and_rejects_stale_source(fa
     assert live[0]['role'] == 'assembly'
     assert live[0]['content'].startswith('# Live report')
     assert {'author', 'review'} == {call['phase'] for call in calls}
+    # Preserve publication identity despite shared storage settling timestamps.
+    import os
+    for path in (source, fragment_path, final_path):
+        os.utime(path, (1234567890, 1234567890))
     before = {path: path.stat().st_mtime_ns for path in (fragment_path, final_path)}
     assert rt.start(1)['status'] in {'scheduled', 'already_active'}
     rt.tick()

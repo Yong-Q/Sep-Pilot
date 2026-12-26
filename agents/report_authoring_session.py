@@ -28,7 +28,7 @@ class ReportStageSession(Session):
     sole tool is a JSON return envelope, never a registry capability. Ordinary
     user Sessions retain their provider thinking and tool policy.
     """
-    def _stream_api(self,**kwargs):
+    def _stage_request(self, kwargs):
         from agents.provider_compat import apply_provider_compat
         schema=getattr(self,'_report_stage_return_schema',None)
         if not isinstance(schema,dict)or schema.get('type')!='object':
@@ -50,7 +50,17 @@ class ReportStageSession(Session):
             'input_characters':len(json.dumps(request,ensure_ascii=False,default=str)),
             'parent_input_characters':len(json.dumps(kwargs,ensure_ascii=False,default=str)),
             'tool_count':len(request['tools'])}
-        return super()._stream_api(**request)
+        return request
+
+    def _stream_api(self, **kwargs):
+        return super()._stream_api(**self._stage_request(kwargs))
+
+    def _send_model_request(self, agent, kwargs, request_assembly_started, history_compaction):
+        # CLI providers bypass _stream_api. Apply the same data-only schema
+        # before entering the shared request budget and provider gate.
+        if self.config.model_provider == "codex_cli":
+            kwargs = self._stage_request(kwargs)
+        return super()._send_model_request(agent, kwargs, request_assembly_started, history_compaction)
 
 
 def _digest(value):

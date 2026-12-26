@@ -306,12 +306,28 @@ def inspect_gcmc_results(root,tool,arguments,*,max_bytes=256*1024*1024,native_re
         'statistical_convergence_established':False}
 
 
-def proof_files_unchanged(proof,owned_root):
-    """After hashing, a final no-follow stat guards the metadata commit."""
+def _proof_files(proof):
     facts=[proof['script'],proof['execution_evidence_fact'],proof['producer_checkpoint_fact']]
     for item in proof['native']['cases']:
         facts.extend(item[key] for key in ('data','native_input','output_directory') if item.get(key))
-    for fact in facts:
+    return facts
+
+
+def repair_proof_identity(proof):
+    """Compare two independent reads without treating timestamp drift as edits."""
+    import copy
+    identity = copy.deepcopy(proof)
+    for fact in _proof_files(identity):
+        # Keep strict metadata checks on unhashed directory inventories.
+        if fact.get('sha256') and fact.get('inode') and not fact.get('directory'):
+            fact.pop('mtime_ns', None)
+            fact.pop('ctime_ns', None)
+    return identity
+
+
+def proof_files_unchanged(proof,owned_root):
+    """After hashing, a final no-follow stat guards the metadata commit."""
+    for fact in _proof_files(proof):
         fd=_owned_fd(Path(owned_root),Path(fact['path']),directory=fact.get('directory',False))
         try:
             current=os.fstat(fd)

@@ -45,6 +45,14 @@ Analysis agents can use native tools or an isolated Python sandbox to process re
 
 *The curves and rankings illustrate the workflow, not results from a simulation run.*
 
+### Example: designing COFs for ethylene and ethane separation
+
+> Select three COF seeds with editable trifluoromethyl groups using Frank–Wolfe. Replace one CF₃ group with CH₃ per seed and rebuild the structures. Compare directional transport and adsorption with the parent structures. Cross-check uptake with Uni-MOF and explain conflicting rankings.
+
+With the optional site models configured, the analyst passes the selected recipes to PORMAKE and sends the resulting structures to two independent prediction jobs. The reviewer checks the structure hashes, model receipts and gas order. A screen can return zero hits. A high predicted ratio alone leaves membrane performance unverified.
+
+[Setup and workflow](docs/membrane-workflow.md) · [Inverse design](docs/membrane-inverse.md) · [Transport and uptake](docs/membrane-surrogate.md) · [Uni-MOF](docs/unimof.md)
+
 ## Quick start
 
 The following starts a local development environment. Configure the model service and scientific software for your own deployment. Do not commit keys, personal accounts, run results, or local configuration to the repository.

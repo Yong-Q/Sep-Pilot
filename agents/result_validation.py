@@ -400,6 +400,20 @@ def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any]
                      owned_root: Path | None = None) -> dict[str, Any]:
     tool = (node.get("contract") or {}).get("tool", "")
     arguments = (node.get("contract") or {}).get("arguments") or {}
+    from .membrane import ADAPTERS, RESULT
+    if tool in ADAPTERS:
+        from .membrane_results import verify
+        try:
+            facts = verify(owned_root, node)
+        except (KeyError, TypeError, ValueError, OSError, ArithmeticError) as error:
+            return dict(counts=dict(attempted=1, succeeded=0, failed=1),
+                        success_ratio=0, required_success_ratio=1, successful_artifacts=[],
+                        failed_items=[dict(path=RESULT, reason=str(error))], method_facts={}, verdict="invalid")
+        # A verified screening run may have zero hits. Record the number of
+        # verified submissions separately from the scientific candidate count.
+        return dict(counts=dict(attempted=1, succeeded=1, failed=0), success_ratio=1,
+                    required_success_ratio=1, successful_artifacts=[str(root / RESULT)],
+                    failed_items=[], method_facts={"membrane_native": facts}, verdict="pass")
     sample_by_path = {sample["path"]: sample for sample in samples}
     if tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         from .gcmc_results import inspect_gcmc_results

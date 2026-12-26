@@ -26,7 +26,11 @@ CDFT_RECOVERY_DEPENDENCIES = (
 
 from .plot_dependencies import PLOT_IMPLEMENTATIONS
 
+from .membrane import ADAPTERS as MEMBRANE_TOOLS
+
 IMPLEMENTATIONS = {
+    **{name: ["agents/membrane.py", "tools/membrane_worker.py", f"tools/membrane_{adapter}.py"]
+       for name, adapter in MEMBRANE_TOOLS.items()},
     'ml_active_learning_plan': ['agents/registry.py','agents/ml_templates.py'],
     'ml_template_plan': ['agents/registry.py','agents/ml_templates.py'],
 
@@ -306,7 +310,14 @@ def inspect_installation(tool, arguments, config):
                        'kind': kind, 'available': bool(available)})
     python = paths.get_config_path('paths', 'agent_env_python')
     asset_manifests = []
-    if tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
+    if tool in MEMBRANE_TOOLS:
+        from .membrane import installation
+        try:
+            settings = installation(tool, arguments)
+            check('interpreter', settings['python'], 'executable')
+        except (OSError, ValueError, TypeError) as error:
+            checks.append({'name': 'membrane', 'available': False, 'error': str(error)})
+    elif tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         check('raspa_executable', Path(config.raspa_path)/'bin/simulate', 'executable')
         try:
             from .slurm import _raspa_composition

@@ -135,6 +135,11 @@ def _owned_native_json(path, evidence_root, max_bytes=2 * 1024 * 1024):
 def _artifact_reference_aliases(node, dossier, scope):
     """Exact owned artifact identities, including displayed scope-relative paths."""
     candidates=list((node.get('artifacts') or {}).keys())+list(dossier.get('successful_artifacts') or [])
+    if node.get("contract", {}).get("tool") == "generate_result_figures":
+        from .recovery import result_object
+        result = result_object(node.get("result"))
+        if isinstance(result, dict):
+            candidates.extend(result.get("output_files") or [])
     for spec in node.get('contract',{}).get('expected_outputs',[]):
         candidates.append(spec.get('path') if isinstance(spec,dict) else spec)
     identities=[]
@@ -234,8 +239,123 @@ def referenced_native_steps(state, evidence_root, answer):
     return found
 
 
-def native_result_sources(state, evidence_root, answer=None):
-    """Only current, owned executor dossiers qualify; historical prose does not."""
+def _report_observations(node, step, result, facts, root, proof):
+    from .local_preparation_recovery import checkpoint_call_witness
+    from .report_recovery import _OwnedFiles
+    from .report_authoring import _digest
+    from .recovery import result_object
+
+    output = result["report_file"]
+    report = facts[output]
+    if (node["contract"]["arguments"]["output_path"] != output or result["output_path"] != output
+            or result["output_files"] != [output] or report["size"] <= 0
+            or report["size"] != node["artifacts"][output]["size"]):
+        raise ValueError("Report output changed")
+
+    # Local reports have no scheduler attempt ID. The model-stage call binds
+    # their workflow token to the original evidence packet and checkpoint.
+    files = _OwnedFiles(root.parent, proof)
+    try:
+        for phase, agent in (("author", "communicator"), ("review", "report-reviewer")):
+            call_id = result.get(phase + "_call_id")
+            if phase == "review" and call_id is None:
+                continue
+            checkpoint_id = hashlib.sha256(
+                f"report-stage:{step}:{node['token']}:{phase}".encode()).hexdigest()[:24]
+            checkpoint = files.root / "workers" / checkpoint_id / "session_checkpoint.json"
+            call, _ = _owned_native_json(root / (call_id + ".json"), root)
+            params = dict(phase=phase, report_step=step, report_token=node["token"],
+                          packet_sha256=result["source_packet_sha256"])
+            if (call["tool"] != "report_model_stage" or call["call_id"] != call_id
+                    or call["failed"] is not False or call["agent"] != agent or call["params"] != params):
+                raise ValueError("Report stage does not belong to the current attempt")
+            checkpoint_call_witness(files, checkpoint, call, step_id=step, require_result_hash=True)
+            stage = result_object(call["result"])
+            if (stage["native_stage"] != "report_" + phase or stage["packet_sha256"] != params["packet_sha256"]
+                    or stage["scientific_acceptance"] is not False):
+                raise ValueError("Invalid report model-stage binding")
+            if phase == "author" and result.get("original_draft_sha256"):
+                if _digest(stage["draft"]) != result["original_draft_sha256"]:
+                    raise ValueError("Report author draft changed")
+            if phase == "review" and (stage["review"]["passed"] is not True
+                                      or stage["review"]["draft_sha256"] != result["draft_sha256"]):
+                raise ValueError("Report reviewer did not approve this draft")
+    finally:
+        files.close()
+    return [report]
+
+
+def _figure_observations(state, step, result, facts, root):
+    from .report_authoring import _read, _relative
+    from .report_native_inputs import verified_visual_evidence
+
+    directory = Path(state["nodes"][step]["contract"]["arguments"]["output_dir"])
+    if result["output_dir"] != str(directory) or not result["artifacts"]:
+        raise ValueError("Figure output directory or membership changed")
+    budget = {"bytes": 0}
+    for item in result.get("source_inputs", []):
+        _, observed = _read(root, item["path"], budget)
+        if item["sha256"] != observed["sha256"]:
+            raise ValueError("Figure source bytes changed")
+    if result.get("manifest_fact"):
+        manifest = result["manifest_fact"]
+        _, observed = _read(root, manifest["path"], budget)
+        if (Path(manifest["path"]) != directory / "manifest.json"
+                or manifest["sha256"] != observed["sha256"] or manifest["size"] != observed["size"]):
+            raise ValueError("Figure manifest changed")
+    observations = []
+    cache = {}
+    for image in result["artifacts"]:
+        path = Path(image["path"])
+        observed = facts[str(path)]
+        if (path.parent != directory or image["kind"] != "PNG" or image["bytes"] != observed["size"]
+                or path.suffix.lower() != ".png" or image["path"] not in result["output_files"]):
+            raise ValueError("Invalid figure publication")
+        relative = dict(observed, path=str(_relative(root, path)))
+        visual = verified_visual_evidence(root, state, step, relative, read=_read,
+                                          budget=budget, file_facts=[], cache=cache)
+        if visual["status"] != "verified":
+            raise ValueError("Missing independent visual review")
+        observations.append(dict(observed, visual_review="verified",
+                                 review_evidence_sha256=visual["review_evidence_sha256"]))
+    return observations
+
+
+def _completed_presentation_source(state, step, root, remaining):
+    """Prove delivery and provenance only. The supervisor reads the original receipt."""
+    from .completed_presentation import verify_completed_presentation
+    from .recovery import result_object
+
+    node = state["nodes"][step]
+    result = result_object(node["result"])
+    args = node["contract"]["arguments"]
+    if (node.get("tool_returned") is not True or result.get("scientific_acceptance") is not False
+            or args["source_steps"] != result["source_steps"] or not result["source_steps"]
+            or not set(result["source_steps"]) <= set(node["contract"]["depends_on"])):
+        raise ValueError("Missing local presentation source membership")
+    proof = verify_completed_presentation(state, step, root.parent, state["goal_contract"])
+    if proof["kind"] != "verified_completed_presentation":
+        raise ValueError("A presentation requires a current producer proof")
+    facts = {item["path"]: item for item in proof["facts"]}
+    producer = facts[node["result_ref"]["evidence_path"]]
+    if producer["size"] > min(remaining, 2 * 1024 * 1024):
+        raise ValueError("Oversized presentation evidence")
+    if node["contract"]["tool"] == "generate_result_figures":
+        observations = _figure_observations(state, step, result, facts, root.parent)
+        scope = "figure_delivery_and_visual_representation"
+    else:
+        observations = _report_observations(node, step, result, facts, root, proof)
+        scope = "report_delivery_and_source_identity"
+    return dict(path=producer["path"], sha256=producer["sha256"],
+                call_id=node["result_ref"]["call_id"], step_id=step, attempt_id=node.get("attempt_id"),
+                job_ids=[], method_facts={}, artifact_observations=observations,
+                typed_scientific_facts_available=False, scientific_acceptance=False,
+                evidence_scope=scope, source_steps=result["source_steps"],
+                review_mode=result.get("review_mode")), producer["size"]
+
+
+def native_result_sources(state, evidence_root, answer=None, *, selected_steps=None):
+    """Resolve current executor dossiers and proven local presentations."""
     if not evidence_root or not isinstance(state, dict): return []
     root = Path(evidence_root).absolute()
     if (state.get('username'), state.get('conv_id')) != (root.parent.parent.name, root.parent.name):
@@ -247,6 +367,8 @@ def native_result_sources(state, evidence_root, answer=None):
     sources = []
     remaining = 4 * 1024 * 1024
     for step, node in list((state.get('nodes') or {}).items())[:128]:
+        if selected_steps is not None and step not in selected_steps:
+            continue
         dossier = node.get('validation_dossier') or {}
         if node.get('status') not in {'succeeded', 'prefinish'}:
             continue
@@ -259,6 +381,11 @@ def native_result_sources(state, evidence_root, answer=None):
                 continue
         if remaining <= 0 or len(sources) >= 16: break
         try:
+            if node.get('contract', {}).get('tool') in {'generate_scientific_report', 'generate_result_figures'}:
+                source, size = _completed_presentation_source(state, step, root, remaining)
+                sources.append(source)
+                remaining -= size
+                continue
             path = Path(dossier['evidence_path'])
             record, checksum = _owned_native_json(path, root, min(2 * 1024 * 1024, remaining))
             remaining -= path.stat().st_size

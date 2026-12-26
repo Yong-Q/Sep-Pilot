@@ -85,10 +85,106 @@ def _recursive_role_warning(event_id, event, events):
     return _native_role_warning(parent,events.get(parent))
 
 
+def answered_decision(event, session):
+    """Match an authenticated answer to its own question, including late review notices."""
+    if event.get("kind") not in {"user_decision_required", "supervisor_review"}:
+        return False
+    payload = event.get("payload") or {}
+    identifier = payload.get("decision_id")
+    if not isinstance(identifier, str) or not identifier:
+        return False
+    pending = getattr(session, "_pending_user_interaction", None) or {}
+    if (pending.get("params") or {}).get("decision_id") == identifier:
+        return False
+    preferences = getattr(getattr(session, "memory", None), "user_preferences", {})
+    decision = preferences.get("decision:" + identifier) or {}
+    return (decision.get("source") == "authenticated_user" and decision.get("decision_id") == identifier
+            and decision.get("question") == payload.get("question") and bool(decision.get("answer")))
+
+
+def native_progress_receipt(event, runtime):
+    """Collapse duplicate notifications only after the corresponding DAG transition.
+
+    The independent scientific reviewer and the final delivery event still run.
+    Failed, unbound and nonterminal jobs always retain their normal handlers.
+    """
+    from .workflow_result_inspection import native_inspection_kind
+
+    if not runtime or runtime.get("user_paused") or runtime.get("status") not in {"active", "completed"}:
+        return None
+    payload = event.get("payload") or {}
+    if payload.get("requires_user") or event.get("supervisor") not in {"pending", "retry"}:
+        return None
+    version = runtime.get("plan_version")
+    if not version or version != (runtime.get("goal_contract") or {}).get("approved_plan_version"):
+        return None
+    nodes = runtime.get("nodes") or {}
+    kind = event.get("kind")
+    if kind not in {"workflow_started", "plan_patch_applied", "job_completed", "worker_completed",
+                    "worker_resource_review_waiting"}:
+        return None
+    if not nodes or not any(native_inspection_kind(node.get("contract")) for node in nodes.values()):
+        return None
+    if kind == "workflow_started":
+        from .parallel_workflow import WorkflowStore
+        if not runtime.get("username") or not runtime.get("conv_id"):
+            return None
+        workflow_id = WorkflowStore.identity(runtime["username"], runtime["conv_id"])
+        if (payload.get("runtime_id") != workflow_id or payload.get("plan_version") != version
+                or event.get("event_id") != f"runtime:{workflow_id}:start:{version}"):
+            return None
+    elif kind == "plan_patch_applied":
+        if (not payload.get("main_already_handling") or not payload.get("initial_user_authorized")
+                or (payload.get("patch") or {}).get("new_version") != version):
+            return None
+    elif kind == "worker_resource_review_waiting":
+        if (payload.get("coordination_wait") is not True or payload.get("automatic_retry") is not True
+                or payload.get("review_executed") is not False or payload.get("step_id") not in nodes):
+            return None
+    elif kind == "job_completed":
+        job = payload.get("job") or {}
+        if (job.get("state") != "COMPLETED" or job.get("terminal") is not True or job.get("failed") is not False
+                or not job.get("job_id") or not job.get("attempt_id") or not job.get("recovery_key")
+                or any(not job.get(k) or job[k] != runtime.get(k) for k in ("username", "conv_id"))):
+            return None
+        matching = [node for node in nodes.values()
+                    if node.get("attempt_id") == job["attempt_id"] and node.get("recovery_key") == job["recovery_key"]
+                    and str(job["job_id"]) in set(map(str, node.get("job_ids") or []))]
+        if len(matching) != 1:
+            return None
+        node = matching[0]
+        if (node.get("status") not in {"prefinish", "succeeded"} or not node.get("jobs_confirmed_terminal")
+                or node["contract"]["tool"] != job.get("tool") or not native_inspection_kind(node["contract"])
+                or not (node.get("validation_dossier") or {}).get("evidence_call_id")):
+            return None
+    elif kind == "worker_completed":
+        node = nodes.get(payload.get("step_id")) or {}
+        if (payload.get("runtime_completed") is not False
+                or payload.get("plan_version") != version or not node.get("token")
+                or node.get("token") != payload.get("correlation_token") or node.get("status") != "succeeded"
+                or not ((node.get("node_verification") or {}).get("scientific_owner_review")
+                        or node.get("contract", {}).get("report_role") == "fragment"
+                        or node.get("contract", {}).get("tool") == "generate_result_figures")
+                or not any(payload.get("step_id") in other.get("contract", {}).get("depends_on", [])
+                           for other in nodes.values())):
+            return None
+    else:
+        return None
+    return {"status": "notification_only", "next_action": "advance_dependencies",
+            "reason": "The approved DAG already owns this transition and the scientific review.",
+            "not_resubmitted": True, "evidence_refs": [event["event_id"]]}
+
+
 def superseded_runtime_event(event, runtime):
     """Ignore old attempt/phase notices while preserving their durable audit."""
     payload = event.get('payload') or {}
     nodes = (runtime or {}).get('nodes') or {}
+    if event.get("kind") == "plan_patch_proposed" and nodes:
+        patch = payload.get("patch") or {}
+        version = (runtime or {}).get("plan_version")
+        proposed = patch.get("new_version") if isinstance(patch, dict) else None
+        if type(proposed) is int and type(version) is int and 0 < proposed <= version:
+            return True
     node = nodes.get(payload.get('step_id'))
     if node:
         token = payload.get('correlation_token')

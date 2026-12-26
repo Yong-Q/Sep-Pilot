@@ -13,6 +13,7 @@ import stat
 
 from .report_recovery import _OwnedFiles, _same, _decoded
 from .workflow_patch import execution_contract
+from .membrane import ADAPTERS, DESIGN, RESULT
 from .local_preparation_recovery import checkpoint_call_witness
 
 _SHA = re.compile(r'[0-9a-f]{64}')
@@ -20,8 +21,9 @@ _ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _TYPES = {'.pdf': ('application/pdf', 32 * 1024 * 1024), '.md': ('text/markdown; charset=utf-8', 2 * 1024 * 1024),
           '.csv': ('text/csv; charset=utf-8', 8 * 1024 * 1024),
           '.json': ('application/json', 8 * 1024 * 1024),
+          '.cif': ('chemical/x-cif', 8 * 1024 * 1024),
           '.png': ('image/png', 16 * 1024 * 1024)}
-_TOOLS = {'generate_scientific_report', 'generate_result_figures', 'download_scientific_file', 'run_analysis_sandbox'}
+_TOOLS = {*ADAPTERS, 'generate_scientific_report', 'generate_result_figures', 'download_scientific_file', 'run_analysis_sandbox'}
 
 
 def _scope(root, state, owner):
@@ -40,7 +42,8 @@ def _scope(root, state, owner):
 def _entries(root, state, owner):
     root, goal = _scope(root, state, owner)
     files = _OwnedFiles(root, owner)
-    entries = []
+    entries = {}
+    assembled = set()
     try:
         approved = {node['step_id']: node for node in goal.get('approved_nodes', [])}
         for step, node in state.get('nodes', {}).items():
@@ -81,12 +84,29 @@ def _entries(root, state, owner):
             checkpoint_call_witness(files, ref.get('checkpoint_path'), call,
                                     step_id=step, require_result_hash=True)
             candidates = []
-            if contract['tool'] == 'generate_scientific_report':
+            if contract["tool"] in ADAPTERS:
+                from .membrane_tables import sealed_result
+                if not node.get("node_verification") or not node.get("jobs_confirmed_terminal"):
+                    continue
+                original, checksum = sealed_result(root, node)
+                folder = Path(contract["arguments"]["output_dir"])
+                if original != str(folder / RESULT) or original not in node.get("artifacts", {}):
+                    raise ValueError("Membrane download does not match the accepted output path")
+                candidates.append(dict(path=original, sha256=checksum, kind="source_data"))
+                if contract["tool"] == DESIGN:
+                    facts = node["validation_dossier"]["method_facts"]["membrane_native"]
+                    for item in facts["sources"]:
+                        path = Path(item["path"])
+                        if path.suffix.lower() == ".cif" and path.is_relative_to(folder):
+                            candidates.append(dict(path=str(path), sha256=item["sha256"], kind="source_data"))
+            elif contract['tool'] == 'generate_scientific_report':
                 from .report_validation_receipt import report_validation_satisfied
                 requirements=(contract.get('arguments')or{}).get('report_requirements')or{}
                 from .report_review_intent import explicit_strict_review
                 if not report_validation_satisfied(result,strict_required=(requirements.get('independent_review') is True or explicit_strict_review(goal))):
                     continue
+                if contract.get("report_role") == "assembly":
+                    assembled.update((step, child) for child in result.get("source_steps", []))
                 candidates.append({'path': result.get('report_file'),
                                    'sha256': result.get('report_sha256'), 'kind': 'report'})
                 candidates += [dict(item, kind='source_data') for item in result.get('data_sources', [])]
@@ -135,16 +155,28 @@ def _entries(root, state, owner):
                             'path': relative, 'sha256': candidate['sha256']}
                 artifact_id = hashlib.sha256(json.dumps(identity, sort_keys=True,
                     separators=(',', ':')).encode()).hexdigest()
-                entries.append({'artifact_id': artifact_id, 'name': path.name, 'step_id': step,
+                name = path.name
+                if contract["tool"] in ADAPTERS:
+                    label = re.sub(r"[^a-zA-Z0-9_.-]", "_", step)[:64]
+                    name = (label + ".json" if suffix == ".json" else
+                            f"{label}-{candidate['sha256'][:12]}.cif")
+                if path.parent == root / "evidence" and path.name.startswith("report-meta-"):
+                    continue
+                key = (relative, candidate["sha256"])
+                if key in entries and candidate["kind"] == "source_data" and contract["tool"] not in ADAPTERS:
+                    continue
+                entries[key] = {'artifact_id': artifact_id, 'name': name, 'step_id': step,
                     'kind': candidate['kind'], 'sha256': candidate['sha256'],
                     'report_validation_mode':result.get('review_mode') if candidate['kind']=='report' else None,
                     'independent_review_performed':result.get('independent_review_performed') if candidate['kind']=='report' else None,
                     'visual_review': (result.get('visual_review') or {}).get('status')
                         if candidate['kind'] == 'figure' else None,
-                    '_path': str(path), '_identity': identity})
+                    '_path': str(path), '_identity': identity}
                 if len(entries) > 128:
                     raise ValueError('deliverable inventory exceeds bounded limit')
-        return entries
+        return [entry for entry in entries.values()
+                if entry["kind"] != "report" or
+                (state["nodes"][entry["step_id"]]["contract"].get("report_parent"), entry["step_id"]) not in assembled]
     finally:
         files.close()
 

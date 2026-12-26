@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 from .agent import Agent, AgentResult
 from .registry import get_registry
+from .membrane import ADAPTERS as MEMBRANE_TOOLS
 
 
 # ── Shared tool functions ───────────────────────────────────────────
@@ -216,8 +217,8 @@ _COMMON_RULES = """## 通用基础能力 · ReAct 工作循环 · 反思（所�
 5. **重跑/修正必须走对应工具，禁止 run_bash 直接 sbatch**：当一版计算结果被作废（如 bulk 密度单位错误、负压、收敛失败）需要修正重跑时，必须再次调用**对应计算工具**（cDFT→`run_cdft`、GCMC→`run_gcmc_isotherm`），把修正参数（如 `bulk_densities=[2.43e-5]`、`temperature`、`gases`）传给工具重新提交。**禁止用 run_bash 手写脚本直接 sbatch**——那样会绕过 session 工作区隔离（产物落到旧目录）、绕过 JobWatch 注册（失败/完成无提醒）、绕过 TaskLine 记录（下游找不到产物）。run_bash 只允许做只读检查/数据准备。曾出现：run_cdft 首版作业因 bulk 密度单位错误被作废，agent 改用 run_bash 在旧工作区 `runs/cdft_screening_100mof/` 重提作业，产物不在 session 目录、未注册 JobWatch。
 
 ### 专业回答证据门禁
-- 对方法原理、方法比较、精度判断、科研路线建议、机理解释或最终科学结论，先调用 `query_literature(query=..., web_fallback=True, require_both=True)`；该工具会同时检查本地 RAG 和 Crossref/arXiv Web。回答标明实际 `source`/`coverage`，只陈述检索结果能够支持的内容。
-- 若 RAG 或 Web 任一侧无结果，明确说明证据覆盖不完整，降低结论强度；不得把模型常识写成已查证事实。简单问候、参数收集、作业状态和纯执行回执不需要文献检索。
+- 项目结果、模型差异和筛选判断以本次原生证据为准。只有用户要求文献或提出依赖外部资料的主张时，才按需查询并标明实际来源。只引用实际读过的内容，可给 DOI 或链接。
+- 预测、存档基准、物理验证分别注明来源及适用范围。未检索时不声称查过资料；结果交付无需补搜文献。
 - 解释本项目工具的真实能力时，先以当前 `get_tool_schema` 和项目代码/文档为准，再用文献解释科学背景；外部资料不能覆盖本地实现事实。
 - 区分“未读取/尚未绑定/未核验”与“文件不存在/数据缺失”：只有对应路径的实际检查结果能证明不存在；未提供文件名或仅检查部分目录时应保留未知状态，不编造缺失证据。
 - 可自主解决的参数、路径、结果合同或规划错误不请求用户确认：读取当前链和真实工具回执、修正并复验，失败时向有能力的专家/维护 Agent 协作。只有有证据表明可行修复已耗尽，或缺少无法推断的科学条件时才提出具体问题；保留已尝试办法和不能继续的原因。
@@ -592,7 +593,7 @@ ANALYST = Agent(
 - Binding energy: calc_binding_energy(cif=..., gas=...)
 - Feature extraction: extract_features(cif_dir=...)
 - ML training: ml_train(data_csv=真实特征标签表, target=标签列, model_type='RF'|'GBR'|'Ridge', output_dir=session内新目录) — **必须用此工具训练模型，不要自己写代码**。缺数据、缺标签或样本不足会明确失败，不补造标签；用户明确提供的工程 fixture 必须保留 synthetic_fixture 来源，不能冒称科学验证；保存原生 model.json、模型卡和来源分区指标；返回提交回执后先用 ml_inspect_result 核对真实终态
-- ML prediction: ml_predict(model_dir=..., cif_path=...) — **必须用此工具预测，不要自己写代码**
+- 本站表格模型预测: ml_predict(model_dir=..., cif_path=...) — **必须用此工具预测，不要自己写代码**
 - Feature importance: ml_feature_importance(model_dir=...)
 - Active learning: ml_active_learning(model_dir=..., cif_dir=...)
 - 多目标候选选择：用真实标签训练 RF 后调用 ml_active_learning(strategy='uncertainty')，再把所选 CIF 送入一次合并的真实模拟验证。旧 GA 使用估算/随机特征与手工选择性公式，已禁用，不得作为结论来源。
@@ -780,7 +781,7 @@ worker_recovery_ready携带结构化recovery能力时，明确要求主chat调�
 必须调用supervisor_decision给出结构化next_action/reason/evidence_refs/suggested_changes；不要输出自由文本思维链。
 科学审查必须区分“参数调查/协商”和“模型已准备可运行”。仅列出已知缺项并安全停止不等于错误提交；拒绝结论应引用回答中的实际错误主张及相反证据，不把未宣称的能力当错误。按当前问题适用的证据审查，不把金属氧化态规则套到纯有机客体，不输出未查证的原始系数意义。
 若回答额外给出公式、单位换算或引擎style，这些也属于被审查的科学主张；读取正式力场工具中的reviewed_knowledge核对，不能因为主要结论正确就放过公式或引擎参数约定的错误。缺少依据时明确标为未验证，不替回答编造证据。
-专业方法解释、方法比较和最终科学结论还要独立调用 query_literature(require_both=true)，核对本地 RAG 与 Web 证据覆盖；任一来源缺失时不得判定完整通过。
+按 required_evidence_families 审查实际主张。已有计算和模型间差异用原生记录核对；只在回答依赖文献时核查相关来源。不得为项目数据比较额外要求本地 RAG、网页或文献。
 你只有只读工具，禁止任何handoff/write/submit/run_bash。""",
     functions=[task_line_query, recovery_state, lifecycle_state, check_job, diagnose_job, read_file,
                discover_forcefield, inspect_forcefield, validate_framework_charges, convert_physical_units,
@@ -1068,7 +1069,26 @@ ml_train 支持 GBR（默认）、RF、Ridge，模型由经过资源审核的 Sl
 缺标签则报告所缺来源，等待真实验证或用户补充；沙盒用于适配缺失输入协议，不得生成假标签或绕过原生作业/结果验收。
 """
 ORCHESTRATOR.instructions += """
-ML DAG 使用 analyst 的原生 train/predict/acquisition 工具，提交后把 ml_inspect_result 作为只读结果入口；主chat也可读回执。
+表格 ML DAG 使用 analyst 的原生 train/predict/acquisition 工具，提交后把 ml_inspect_result 作为只读结果入口；主chat也可读回执。
 feature importance 是只读元数据，不是计算任务。labels append 改原生数据版本但不提交作业，随后按依赖启动新的训练节点。
 旧 model.joblib 迁移问题应从原来源表重训，不在后端盲目反序列化。保留训练算法 GBR/RF/Ridge 与已有 CIF/CSV 预测输入，不把交付缩成 RF-only。
 """
+
+ANALYST.functions.extend(_tool(name) for name in MEMBRANE_TOOLS)
+_seed_lookup = _tool("lookup_membrane_seed")
+for _role in (ORCHESTRATOR, ANALYST, PATCHER, SUPERVISOR):
+    _role.functions.append(_seed_lookup)
+_MEMBRANE_GUIDANCE = """
+膜材料 C2H4/C2H6 专项由 analyst 执行，按实际目标选择已配置模型，工具参数查 get_tool_schema。
+种子名称存在疑问时，lookup_membrane_seed 可直接查目录及相近名。精确名不存在时返回结果和可选名称，改名需用户确认。ml_membrane_design 可筛档案、重建、列种子或新编辑。未知种子可先 list_seeds，按需要 frank_wolfe 预选，
+下游编辑节点用 input_path 绑定种子清单，seed_count 控制取几个种子，top_k 控制每个种子编辑数。
+edit 自动完成 PORMAKE 构建及结构核对，同时提供原种子 CIF 和基准。rebuild 只用于档案回放。
+ml_membrane_surrogate 用设计结果预测吸附与方向扩散，默认同批复评父结构。比值最低要求取指定门槛和对应父结构比值的较大值，保留率按回执的 reference_basis 说明，
+单 CIF 仅扩散。ml_unimof_predict 可独立对同批结构预测等摩尔 298 K 标称 1 bar 吸附。
+两种推理可并行读取同一设计产物，Uni-MOF 同批复评父结构。筛选结论可直接依据原生输出汇总给用户。每个节点独立 output_dir，唯一输出 membrane_result.json，
+下游 input_bindings.input_path 指向直接上游的 output_index 0。用 inspect_workflow_result 核对。
+区分档案分值、重建、新预测和物理验证。保留率需同模型同条件基准。零合格也是筛选结论，
+不因未达标改阈值；两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。
+"""
+for _role in (ORCHESTRATOR, ANALYST, SUPERVISOR):
+    _role.instructions += _MEMBRANE_GUIDANCE

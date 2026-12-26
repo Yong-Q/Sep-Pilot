@@ -478,10 +478,11 @@ class JobWatch:
                     cur.pop('pending_since_epoch',None)
                     cur.pop('pending_age_seconds',None)
                     cur.pop('resource_warning',None)
-                if not terminal: self._save()
                 if terminal and failed and not cur.get("notified"):
                     cur["diagnosis"] = st.get("diagnosis") or {}
-                    self._save()
+                # TaskLine sync releases this lock. A concurrent get/list reloads
+                # from disk, so publish the terminal record before that handoff.
+                self._save()
             if not terminal:
                 continue
             # Sync terminal state into TaskLine: done=True ONLY for a confirmed

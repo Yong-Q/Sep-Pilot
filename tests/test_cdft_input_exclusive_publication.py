@@ -117,3 +117,38 @@ def test_failed_generation_preserves_partial_native_input_as_evidence(tmp_path,g
     assert partial and partial[0].startswith(b'water')
     assert {p.name:(p.read_bytes(),p.stat().st_ino,p.stat().st_mtime_ns)for p in out.iterdir()}==before
     assert (out/'one.dat').exists()is existing
+
+
+def test_reuse_sees_publication_after_waiting_on_stale_directory_cursor(tmp_path, generator, monkeypatch):
+    """Some node-local filesystems snapshot entries when the directory opens."""
+    import fcntl
+    import os
+
+    source = sources(tmp_path, 'one')
+    staged = tmp_path / 'staged'
+    invoke(generator, source, staged)
+    out = tmp_path / 'out'
+    out.mkdir()
+    stale = set()
+    original_lock = fcntl.flock
+    original_scan = os.scandir
+
+    def concurrent_publish(fd, operation):
+        # Simulate an identical writer winning between directory open and lock acquisition.
+        os.link(staged / 'one.dat', out / 'one.dat')
+        stale.add(fd)
+        return original_lock(fd, operation)
+
+    def snapshot(fd):
+        if fd in stale:
+            return original_scan(empty)
+        return original_scan(fd)
+
+    empty = tmp_path / 'initial_snapshot'
+    empty.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, 'flock', concurrent_publish)
+        patch.setattr(os, 'scandir', snapshot)
+        result = invoke(generator, source, out)
+    assert result.reused_existing_inputs
+    assert (out / 'one.dat').samefile(staged / 'one.dat')

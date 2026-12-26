@@ -84,18 +84,18 @@ def _nodes(source, native_result, state):
     return result
 
 
-def _accepted_json(source, path, fact):
+def _accepted_json(source, path, fact, *, native_digest_verified):
     for name, artifact in (source.get('artifacts') or {}).items():
         if not isinstance(artifact, dict): continue
         files = artifact.get('files')
         if files is None:
-            if name == str(path) and artifact.get('size') == fact['size'] and artifact.get('mtime_ns') == fact['mtime_ns']:
+            if name == str(path) and artifact.get('size') == fact['size']:
                 if artifact.get('sha256') not in (None, fact['sha256']): return False
-                return True
+                return native_digest_verified or artifact.get('mtime_ns') == fact['mtime_ns']
         else:
             for item in files:
-                if isinstance(item, list) and len(item) >= 3 and item[:3] == [str(path), fact['size'], fact['mtime_ns']]:
-                    return True
+                if isinstance(item, list) and len(item) >= 3 and item[:2] == [str(path), fact['size']]:
+                    return native_digest_verified or item[2] == fact['mtime_ns']
     return False
 
 
@@ -194,8 +194,6 @@ def attach_md_inputs(root, owner, state, source, native_result, summary, tables,
             raise ValueError('native MD receipt differs from its approved output branch')
         path = _owned_path(root, receipt.get('result_json_path'), branch=work)
         raw, fact = read(root, path, budget); file_facts.append(fact)
-        if not _accepted_json(producer, path, fact):
-            raise ValueError('native MD result JSON changed since its accepted producer artifact')
         observed = _native_dossier(root, producer, work, read=read, budget=budget, file_facts=file_facts)
         native_artifacts = observed.get('artifacts') or {}
         if len(native_artifacts) > 16: raise ValueError('native MD declared source inventory exceeds its bound')
@@ -205,6 +203,10 @@ def attach_md_inputs(root, owner, state, source, native_result, summary, tables,
                 or json_observations[0].get('sha256') != fact['sha256']
                 or json_observations[0].get('bytes') != fact['size']):
             raise ValueError('native MD result JSON SHA differs from its native validation observation')
+        # A same-attempt native digest survives NFS timestamp settlement.
+        # Older receipts without that byte proof still require the original mtime.
+        if not _accepted_json(producer, path, fact, native_digest_verified=bool(json_observations)):
+            raise ValueError('native MD result JSON changed since its accepted producer artifact')
         value = _object(raw.decode())
         if value.get('success') is not True or value.get('work_dir') != str(work):
             raise ValueError('native MD result JSON does not attest successful matching output')

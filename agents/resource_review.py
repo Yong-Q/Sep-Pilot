@@ -165,7 +165,7 @@ def _generic_resource_allocation(request, node, snapshot, proposed):
         if not positive(default): return None
         cpus = max(default, hint) if positive(hint) else default
         cpus = hard['cpus']['exact'] or min(cpus, hard['cpus']['max'] or cpus)
-        budget = hard['memory_mb']['exact'] or proposed.get('memory_mb') or declared.get('memory_mb')
+        budget = hard['memory_mb']['exact'] or proposed.get('memory_mb') or declared.get('memory_mb') or profile.get('default_memory_mb')
         if budget is not None and not positive(budget): return None
         if hard['memory_mb']['max']:
             budget = min(budget, hard['memory_mb']['max']) if budget else hard['memory_mb']['max']
@@ -341,13 +341,15 @@ def native_workload_review(session, request):
     """
     import copy
     nodes = request.get('nodes') or []
+    from .membrane import ADAPTERS
+    membrane = bool(nodes) and all(node.get('tool') in ADAPTERS for node in nodes)
     if (request.get('kind') != 'before_submission' or not nodes
-            or any(node.get('tool') != 'run_cdft'
+            or not membrane and any(node.get('tool') != 'run_cdft'
                 or node.get('arguments', {}).get('action') not in {'pipeline', 'submit'} for node in nodes)):
         return None
-    preview = (request.get('review_phase') == 'planning'
+    preview = (not membrane and request.get('review_phase') == 'planning'
         and all((node.get('workload_facts') or {}).get('status') != 'ready' for node in nodes))
-    if not preview and any(node['arguments'].get('action') != 'submit'
+    if not membrane and not preview and any(node['arguments'].get('action') != 'submit'
             or (node.get('workload_facts') or {}).get('status') != 'ready'
             or _operator_workload_profile(session, node) is None for node in nodes):
         return None
@@ -378,6 +380,8 @@ def native_workload_review(session, request):
         receipt['evidence_call_ids'] = [call['call_id']]
         receipt['evidence_calls'] = [copy.deepcopy(call)]
         receipt['reason'] = 'Native observation and binary/input-bound operator workload estimate; allocation is not a scheduler reservation or a scientific acceptance.'
+        if membrane:
+            receipt['reason'] = 'Observed Slurm capacity and bounded CPU model profile, estimated RAM.'
         receipt = allocate_reviewed_resources(session, request, receipt)
         if (receipt.get('status') != 'ready'
                 or set(receipt.get('resource_allocations', {})) != {node['step_id'] for node in nodes}

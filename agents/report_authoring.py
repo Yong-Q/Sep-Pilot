@@ -496,6 +496,12 @@ def build_result_packet(root, owner, state, report_step, *, attest, control_vali
                 for entry in artifact['files']:
                     if isinstance(entry, list) and entry and isinstance(entry[0], str): candidates.append(entry[0])
             else: candidates.append(name)
+        from .membrane import ADAPTERS as membrane_tools, RESULT as membrane_result
+        if call['tool'] in membrane_tools:
+            from .membrane_tables import sealed_result
+            original, checksum = sealed_result(root, source)
+            candidates = [original]
+            sealed_inputs[original] = checksum
         if source_contract.get('tool')in{'plot_result_code','generate_result_figures'}:
             for image in native_result.get('artifacts')or[]:
                 if not isinstance(image,dict)or image.get('kind')!='PNG':raise ValueError('invalid native figure manifest')
@@ -658,8 +664,12 @@ def build_result_packet(root, owner, state, report_step, *, attest, control_vali
                     continue
                 from .plot_input_adapter import preview
                 json_id='J'+str(1+sum(len(item.get('structured_data',[]))for item in sources)+len(summary.get('structured_data',[])))
-                summary.setdefault('structured_data', []).append({'id':json_id,'path':output_fact['path'],
-                    'sha256':output_fact['sha256'], 'untrusted_content':parsed,'preview':preview(data)})
+                document = {'id':json_id,'path':output_fact['path'], 'sha256':output_fact['sha256'],
+                            'untrusted_content':parsed,'preview':preview(data)}
+                if path.name == membrane_result and str(path) in sealed_inputs:
+                    from .membrane_tables import attach
+                    attach(document, summary, tables, owner=owner, for_report=tool=='generate_scientific_report')
+                summary.setdefault('structured_data', []).append(document)
                 attached += 1
             elif path.suffix.lower()in{'.log','.out','.txt','.dat'}:
                 from .plot_input_adapter import preview,text_format_hints
@@ -747,11 +757,11 @@ def build_result_packet(root, owner, state, report_step, *, attest, control_vali
             required_action='add_approved_plot_dependency',missing_figures=required_figures-len(figures),
             available_tables=[{'table_id':t['id'],'path':t['path'],'sha256':t['sha256']}for t in tables])
     _control(control_valid)
-    if not sources_unchanged(root, packet): raise ValueError('report source changed during packet creation')
+    if not sources_unchanged(root, packet, assembling=True): raise ValueError('report source changed during packet creation')
     return packet
 
 
-def sources_unchanged(root, packet):
+def sources_unchanged(root, packet, *, assembling=False):
     try:
         if _digest({k:v for k,v in packet.items() if k != 'packet_sha256'}) != packet.get('packet_sha256'):
             return False
@@ -761,6 +771,7 @@ def sources_unchanged(root, packet):
         for source in packet.get('sources',[]):
             for document in source.get('structured_data',[]):
                 if document.get('metadata_schema')==SCHEMA and document.get('parser_sha256')!=implementation_sha256():return False
+        verified = []
         for expected in packet['file_facts']:
             if expected.get('verification')==STREAM_VERIFICATION:
                 actual=stream_fact(root,expected['path'],budget)
@@ -770,18 +781,23 @@ def sources_unchanged(root, packet):
                 _,actual=stream_document_fact(root,expected['path'],budget)
             else:
                 _,actual=_read(root,expected['path'],budget)
-            if actual['sha256'] != expected['sha256'] or actual['size'] != expected['size']:
+            if any(actual[key] != expected[key] for key in ('path', 'device', 'inode', 'size', 'sha256')):
                 return False
-        # Final linked identities after all content reads catch normal atomic
-        # replacement or modification of an earlier source during later I/O.
-        for expected in packet['file_facts']:
+            verified.append(actual)
+        # Shared storage can settle timestamps after the packet was created.
+        # Pin the final stat to this pass's stable read so a concurrent write
+        # during verification still invalidates the packet.
+        for expected in verified:
             parent,name=_open_parent(root,_relative(root,expected['path']))
             try:current=os.stat(name,dir_fd=parent,follow_symlinks=False)
             finally:os.close(parent)
             if (not (stat.S_ISDIR(current.st_mode)if expected.get('verification')==DIRECTORY_VERIFICATION else stat.S_ISREG(current.st_mode)) or current.st_dev!=expected['device']
-                    or current.st_ino!=expected['inode'] or current.st_size!=expected['size']
-                    or current.st_mtime_ns!=expected['mtime_ns'] or current.st_ctime_ns!=expected['ctime_ns']):
+                    or current.st_ino!=expected['inode'] or current.st_size!=expected['size']):
                 return False
+            if current.st_mtime_ns != expected['mtime_ns'] or current.st_ctime_ns != expected['ctime_ns']:
+                # One full second pass is safe only before releasing a new packet.
+                # A later check during authoring or publication must fail closed.
+                return assembling and sources_unchanged(root, packet)
         return True
     except (OSError, ValueError, TypeError, KeyError): return False
 
@@ -1200,6 +1216,15 @@ def render_validated_draft(packet, draft):
                     source_label = 'native CIF'
                 lines.extend(['Complete source data: ['+source_label+']('+source_link+'); '+str(table['row_count'])+
                     ' observed source rows. Integration steps and replicate n are separate; missing uncertainty is not estimated.',''])
+                if table.get('format') == 'native_membrane_json':
+                    units = table['column_units']
+                    labels = [c + ' (' + units[c] + ')' for c in cols if c in units]
+                    if labels:
+                        lines.extend([_plain(', '.join(labels)), ''])
+                    for row in table['rows']:
+                        if row.get('native_pair_diffusion_gate') is False:
+                            lines.extend([_plain(f"{row['name']} failed the archived native diffusion gate. "
+                                                 f"{row.get('native_warnings') or ''}"), ''])
                 if table.get('format')=='native_thermo':
                     context=table['native_context']
                     lines.extend(['Native context: '+_plain('; '.join(str(k)+'='+str(v)for k,v in context.items()))+'.',
@@ -1488,6 +1513,7 @@ def publish_report(root, output_path, packet, authored, *, control_valid=None):
         fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent);created=True
         with os.fdopen(fd,'wb')as stream:
             stream.write(text.encode());stream.flush();os.fsync(stream.fileno())
+            written = os.fstat(stream.fileno())
         _control(control_valid)
         if not sources_unchanged(root,packet):raise ValueError('report source changed during publication')
         os.link(temporary,name,src_dir_fd=parent,dst_dir_fd=parent,follow_symlinks=False)
@@ -1503,10 +1529,15 @@ def publish_report(root, output_path, packet, authored, *, control_valid=None):
     receipt={'status':'authored_verified','report_file':str(Path(root)/rel),'output_path':str(Path(root)/rel),
         'output_files':[str(Path(root)/rel)],'source_steps':[s['step_id']for s in packet['sources']],
         'report_sha256':hashlib.sha256(text.encode()).hexdigest(),'source_packet_sha256':packet['packet_sha256'],
+        'file_identity': {'device': written.st_dev, 'inode': written.st_ino,
+                          'size': written.st_size, 'sha256': validation['report_sha256']},
         'report_preview':text[:24000],
         'source_receipts':source_receipts(packet),
-        'native_table_bindings':[{k:t[k]for k in('id','path','sha256','parser_sha256','native_identity_sha256','native_source','native_context','row_sources')}
-            for t in packet['tables']if t.get('format')=='native_thermo'],
+        'native_table_bindings':[
+            {k: t[k] for k in ('id', 'path', 'sha256', 'parser_sha256', 'native_identity_sha256',
+                               'native_source', 'native_context', 'row_sources', 'document_id',
+                               'membrane_section', 'column_units') if k in t}
+            for t in packet['tables'] if t.get('format') in {'native_thermo', 'native_membrane_json'}],
         'figure_bindings':[{k:f[k]for k in('path','sha256','visual_review','visual_evidence')}for f in packet['figures']],
         'author_call_id':authored['author_call_id'],'review_call_id':authored.get('review_call_id'),
         'review_mode':authored.get('review_mode','independent_model'),

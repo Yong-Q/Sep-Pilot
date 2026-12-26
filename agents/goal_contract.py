@@ -28,8 +28,8 @@ _GAS_ALIASES = {
     "ar": "Ar", "氩": "Ar",
     "he": "He", "氦": "He",
     "co": "CO", "一氧化碳": "CO",
-    "c2h4": "C2H4", "c₂h₄": "C2H4", "乙烯": "C2H4",
-    "c2h6": "C2H6", "c₂h₆": "C2H6", "乙烷": "C2H6",
+    "c2h4": "C2H4", "c₂h₄": "C2H4", "乙烯": "C2H4", "ethylene": "C2H4", "ethene": "C2H4",
+    "c2h6": "C2H6", "c₂h₆": "C2H6", "乙烷": "C2H6", "ethane": "C2H6",
 }
 
 _METHOD_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
@@ -294,6 +294,14 @@ def extract_gases(text: str) -> Set[str]:
     return found
 
 
+def tool_gases(tool, arguments):
+    """Include fixed-species models even when their schema has no gas option."""
+    from .membrane import ADAPTERS
+    if tool in ADAPTERS:
+        return {"C2H4", "C2H6"}
+    return extract_gases(" ".join(str(arguments.get(key, "")) for key in ("gas", "gases")))
+
+
 def extract_negated_gases(text: str) -> Set[str]:
     """Gases explicitly rejected/cancelled by the user."""
     negated: Set[str] = set()
@@ -372,6 +380,12 @@ def extract_parameters(text: str) -> Dict[str, Any]:
     if pressure:
         out["pressure_range"] = [float(pressure.group(1)), float(pressure.group(2))]
         out["pressure_unit"] = pressure.group(3)
+    elif re.search(r"uni[-_ ]?mof", low):
+        explicit = re.findall(r"(?<![a-z0-9_.])(\d+(?:\.\d+)?)\s*(bar|kpa|mpa|pa|atm)(?![a-z])", low)
+        if len(explicit) == 1:
+            value, unit = explicit[0]
+            out["pressure_range"] = [float(value), float(value)]
+            out["pressure_unit"] = unit
     n_structures = re.search(r"(?:生成|构建|准备|共)\s*(\d+)\s*个", raw)
     if n_structures:
         out["n_structures"] = int(n_structures.group(1))
@@ -708,7 +722,7 @@ class GoalContract:
             if actual_source != expected_source or science_args.get('method') != 'pacman':
                 return self._block(name, '电荷模型必须与用户明确指定的路线一致', params)
 
-        candidate_gases = extract_gases(' '.join(str(science_args.get(key,'')) for key in ('gas','gases')))
+        candidate_gases = tool_gases(science_tool, science_args)
         protected_gases = set(self.gases)
         unauthorized = candidate_gases - protected_gases if protected_gases else set()
         if unauthorized:
@@ -742,7 +756,12 @@ class GoalContract:
                 )
 
         protected_temp = self.parameters.get("temperature_K")
-        candidate_temp = science_args.get("temperature")
+        from .membrane import UNIMOF, checkpoint_conditions
+        if science_tool == UNIMOF:
+            issue = checkpoint_conditions(self.parameters)
+            if issue:
+                return self._block(name, issue, params)
+        candidate_temp = 298 if science_tool == UNIMOF else science_args.get("temperature")
         if protected_temp is not None and candidate_temp is not None:
             allowed_temps = protected_temp if isinstance(protected_temp, list) else [protected_temp]
             try:

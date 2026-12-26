@@ -151,7 +151,11 @@ def execute_context_report(arguments):
                     if not isinstance(fact,dict)or fact.get('files')is not None:continue
                     if Path(name).suffix.lower()not in{'.csv','.md','.json','.png'}:continue
                     _,fresh=_read(runtime.root,name,budget)
-                    if (fresh['size']!=fact.get('size')or fresh['mtime_ns']!=fact.get('mtime_ns')):
+                    from .output_contract import verified_write_artifact
+                    matches = verified_write_artifact(source, runtime.root, {name: fact}, fresh)
+                    if matches is None:
+                        matches = fresh['size'] == fact.get('size') and fresh['mtime_ns'] == fact.get('mtime_ns')
+                    if not matches:
                         raise ValueError('completed source artifact changed before fresh report inspection')
                     facts.append(fresh)
                 if not facts:raise ValueError('legacy source requires a fresh real output inspection')

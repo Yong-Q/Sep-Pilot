@@ -31,6 +31,16 @@ def previous_native_worker(spec):
     set_context('demo-user','observed-recovery','lead-orchestrator')
     # Only reproduce the retired freshness predicate; extraction/evidence stay native.
     workflow._readonly_observed_artifacts=lambda *args,**kwargs:set()
+    # Simulate the old unchanged-file comparison even when a delayed shared
+    # filesystem timestamp update makes an untouched input look newly written.
+    from agents import output_contract
+    original_check = output_contract.artifact_is_valid
+
+    def old_freshness(fact, baseline, **kwargs):
+        assert fact['size'] == baseline['size']
+        return original_check(fact, fact, **kwargs)
+
+    output_contract.artifact_is_valid = old_freshness
     try:
         ticket=rt.store.claim(rt.workflow_id,'read')
         rt._worker('read',ticket)
@@ -54,7 +64,12 @@ def retired_reader(factory,tmp_path,monkeypatch):
     source_data=source.read_bytes();source.unlink();root.rmdir()
     rt=factory([contract,node('follow',tool='read_file',args={'path':str(source)},deps=['read'],outputs=[])],
         cid='observed-recovery',username='demo-user')
-    source.write_bytes(source_data);os.utime(source,(old,old))
+    # Flush pending writes before backdating on shared filesystems.
+    with source.open('wb') as stream:
+        stream.write(source_data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.utime(source, (old, old))
     rt.main.goal_contract.execution_mode='workflow'
     set_context('demo-user','observed-recovery','lead-orchestrator')
     rt.start(1)
@@ -135,3 +150,49 @@ def test_revalidation_keeps_source_ownership_approval_and_native_proof_guards(fa
         rt.revalidate_outputs('read',outputs)
     assert rt.snapshot()['nodes']['read']['status']!='succeeded'
     assert rt.snapshot()['nodes']['follow']['status']=='pending'
+
+
+def test_readonly_proof_binds_content_and_inode_across_timestamp_drift(factory, tmp_path, monkeypatch):
+    from agents.report_recovery import verify_returned_readonly
+    runtime, source, before = retired_reader(factory, tmp_path, monkeypatch)
+    state = runtime.snapshot()
+
+    def verify():
+        return verify_returned_readonly(state, 'read', runtime.root, runtime.main.goal_contract.to_dict())
+
+    original = verify()
+    for path in (source, Path(before['result_ref']['checkpoint_path']), Path(before['result_ref']['evidence_path'])):
+        os.utime(path, (1234567890, 1234567890))
+    refreshed = verify()
+    assert original['observed_source_facts'] != refreshed['observed_source_facts']
+    assert original['proof_sha256'] == refreshed['proof_sha256']
+    replacement = source.with_suffix('.replacement')
+    replacement.write_bytes(source.read_bytes())
+    replacement.replace(source)
+    assert verify()['proof_sha256'] != refreshed['proof_sha256']
+    data = source.read_bytes()
+    source.write_bytes(data.replace(b'12 units', b'13 units'))
+    with pytest.raises(ValueError):
+        verify()
+
+
+def test_legacy_readonly_restoration_rechecks_original_full_digest(tmp_path):
+    import json
+    from agents.parallel_workflow import _verify_local_restoration
+    from agents.report_recovery import verify_returned_readonly
+    from tests.test_report_recovery import build_returned_readonly_case
+
+    case = build_returned_readonly_case(tmp_path)
+    state = case['state']
+    node = state['nodes']['qc']
+    proof = verify_returned_readonly(state, 'qc', case['root'])
+    identity = {k: v for k, v in proof.items() if k not in {'result', 'original_result', 'proof_sha256'}}
+    legacy = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
+                                       separators=(',', ':')).encode()).hexdigest()
+    node.update(attempt_history=[copy.deepcopy(node)], status='prefinish',
+                restoration={'kind': proof['kind'], 'proof_sha256': legacy})
+    restored = _verify_local_restoration(state, 'qc', case['root'], state['goal_contract'])
+    assert restored['proof_sha256'] == legacy
+    node['restoration']['proof_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='changed'):
+        _verify_local_restoration(state, 'qc', case['root'], state['goal_contract'])

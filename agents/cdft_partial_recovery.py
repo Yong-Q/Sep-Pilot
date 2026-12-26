@@ -23,6 +23,24 @@ def digest(value):
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
+def same_attempt_files(current, previous):
+    """Ignore settled timestamps only on fully rehashed native attempt files."""
+    def identity(proof):
+        fields = dict(proof)
+        for name in ('execution_evidence', 'producer_checkpoint', 'script'):
+            fact = proof.get(name)
+            if (isinstance(fact, dict) and isinstance(fact.get('path'), str)
+                    and Path(fact['path']).is_absolute()
+                    and type(fact.get('inode')) is int and fact['inode'] > 0
+                    and type(fact.get('size')) is int and fact['size'] > 0
+                    and isinstance(fact.get('sha256'), str)
+                    and re.fullmatch('[a-f0-9]{64}', fact['sha256'])):
+                fields[name] = {k: v for k, v in fact.items() if k not in {'mtime_ns', 'ctime_ns'}}
+        return fields
+
+    return _same(identity(current), identity(previous))
+
+
 def walltime_seconds(value):
     match = re.fullmatch(r'([0-9]+):([0-5][0-9]):([0-5][0-9])', str(value))
     if not match: raise ValueError('explicit HH:MM:SS walltime is required')
@@ -283,7 +301,7 @@ def load_recovery_manifest(path, *, root, state, goal, jobs):
             candidates.append(call_id)
         if not candidates: raise ValueError('no authentic recorded native preparation supports this manifest')
         current = prove_timeout_subset(prove_completed_attempt(state, step, root, goal, jobs), root)
-        if not _same(current, original): raise ValueError('original partial results or scientific inputs changed after preparation')
+        if not same_attempt_files(current, original): raise ValueError('original partial results or scientific inputs changed after preparation')
         if (type(manifest.get('timeout_seconds')) is not int
                 or not original['previous_timeout_seconds'] < manifest['timeout_seconds'] < walltime_seconds(manifest['walltime'])):
             raise ValueError('retry timeout no longer matches its approved evidence')
@@ -499,5 +517,6 @@ def collect_recovery(arguments, *, root):
             raise ValueError('collector pause, goal or exact native claim changed during merge: '+','.join(sorted(changed)))
         original_attempt = prove_completed_attempt(current_state, manifest['original']['step_id'], root, current_goal, current_jobs)
         retry_attempt = prove_completed_attempt(current_state, retry_id, root, current_goal, current_jobs)
-        return _same(original_attempt['execution_evidence'], manifest['original']['execution_evidence']) and _same(retry_attempt, attempt)
+        return (same_attempt_files(original_attempt, {key: manifest['original'][key] for key in original_attempt})
+                and same_attempt_files(retry_attempt, attempt))
     return merge_results(manifest, attempt, root=root, control_valid=current)

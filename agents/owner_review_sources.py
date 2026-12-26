@@ -118,7 +118,11 @@ def capture_review_sources(runtime,binding,native_receipts,evidence_facts):
         fresh=runtime.inspect_workflow_result(binding['step_id'],expected_token=binding['token'])
         if _digest(fresh)!=_digest(raw):raise ValueError('reviewed native facts changed before source capture')
         walk(raw.get('method_facts')or{})
-        if tool in {'run_gcmc_isotherm','run_gcmc_batch'}:
+        from .membrane import ADAPTERS
+        if tool in ADAPTERS:
+            if not raw['method_facts']['membrane_native'].get('sources'):
+                raise ValueError('Missing membrane source closure')
+        elif tool in {'run_gcmc_isotherm','run_gcmc_batch'}:
             proof=runtime._gcmc_result_repair_proof(binding['step_id'],binding['token'],inspection=True)
             if hashlib.sha256(json.dumps(proof,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()).hexdigest()!=raw.get('provenance_sha256'):raise ValueError('native GCMC proof changed during source capture')
             walk(proof)

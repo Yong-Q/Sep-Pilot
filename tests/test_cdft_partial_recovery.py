@@ -464,3 +464,46 @@ def test_literal_csv_cannot_override_a_different_or_unproved_authoritative_input
     result=bind_downstream_proposal(receipt,state,'cdft')
     assert result['proposal']['complete'] is False
     assert all(change['step_id']!='rank' for change in result['proposal']['changes'])
+
+
+
+@pytest.mark.parametrize('change', ['timestamps', 'inode', 'bytes', 'size'])
+def test_recovery_rechecks_full_script_identity(partial_cdft, change):
+    import os
+    from agents.cdft_partial_recovery import load_recovery_manifest
+    runtime, work, _, source = partial_cdft
+    result = record_preparation(runtime, source)
+    script = work / 'cdft_job.sh'
+    if change == 'inode':
+        replacement = work / 'same-content'
+        replacement.write_bytes(script.read_bytes())
+        replacement.replace(script)
+    elif change == 'bytes':
+        script.write_bytes(script.read_bytes().replace(b'export', b'EXPORT'))
+    elif change == 'size':
+        script.write_bytes(script.read_bytes() + b' ')
+    os.utime(script, (1000, 1000))
+
+    def load():
+        return load_recovery_manifest(result['manifest_path'], root=runtime.root,
+            state=runtime.snapshot(), goal=runtime.main.goal_contract.to_dict(),
+            jobs={'42': runtime.job_watch.get('42')})
+
+    if change == 'timestamps':
+        assert load()['original']['retry_materials'] == ['cedar']
+    else:
+        with pytest.raises(ValueError):
+            load()
+
+
+def test_timeout_recovery_ignores_only_file_times_with_full_identity():
+    from agents.cdft_partial_recovery import same_attempt_files
+    fact = dict(path='/owned/source.json', inode=1, size=500, sha256='a' * 64, mtime_ns=10)
+    original = dict(execution_evidence=fact, arguments={'mtime_ns': 10})
+    changed = dict(original, execution_evidence=dict(fact, mtime_ns=11))
+    assert same_attempt_files(original, changed)
+    assert not same_attempt_files(original, dict(changed, arguments={'mtime_ns': 11}))
+    for key in ('inode', 'size', 'sha256', 'path'):
+        incomplete = dict(fact)
+        incomplete.pop(key)
+        assert not same_attempt_files(dict(script=incomplete), dict(script=dict(incomplete, mtime_ns=11)))

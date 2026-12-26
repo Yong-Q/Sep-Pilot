@@ -131,11 +131,33 @@ def _call(files,reference,contract,expected_result):
     return call,facts,{'call_id':call_id,'evidence_path':str(path)}
 
 
+def matches_legacy_readonly_proof(proof, expected_sha256):
+    """Verify an in-flight pre-upgrade proof with its original timestamp rules."""
+    if proof.get('kind') != 'current_returned_evidence':
+        return False
+    identity = {key: value for key, value in proof.items()
+                if key not in {'result', 'original_result', 'proof_sha256'}}
+    return hashlib.sha256(_canonical(identity)).hexdigest() == expected_sha256
+
+
 def _finish_proof(proof):
     proof['result_sha256']=hashlib.sha256(_canonical(proof['result'])).hexdigest()
     # Full current native results are returned to the ordinary dossier builder,
     # but evidence SHA + result digest bind them without embedding text twice.
     identity={k:v for k,v in proof.items() if k not in {'result','original_result'}}
+    if proof.get('kind') == 'current_returned_evidence':
+        # Shared storage can settle timestamps after the first successful read.
+        # Each read still checks both timestamps throughout the open descriptor's
+        # lifetime. Across reads, bind every owned file by path, inode, size and
+        # digest while retaining the original timestamps for diagnostics.
+        def stable_file(fact):
+            return {key: value for key, value in fact.items() if key not in {'mtime_ns', 'ctime_ns'}}
+
+        for field in ('execution_evidence', 'producer_checkpoint_fact'):
+            if field in identity:
+                identity[field] = stable_file(identity[field])
+        if 'observed_source_facts' in identity:
+            identity['observed_source_facts'] = [stable_file(fact) for fact in identity['observed_source_facts']]
     proof['proof_sha256']=hashlib.sha256(_canonical(identity)).hexdigest()
     return copy.deepcopy(proof)
 

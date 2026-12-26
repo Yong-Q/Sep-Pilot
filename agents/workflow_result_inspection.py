@@ -16,6 +16,9 @@ def native_inspection_kind(contract):
     tool = contract.get('tool')
     if not isinstance(tool,str):
         return None
+    from .membrane import ADAPTERS
+    if tool in ADAPTERS:
+        return 'membrane_native'
     if tool in TOOLS:
         return 'gcmc_native'
     if (tool == 'run_cdft' and isinstance(contract.get('arguments'),dict)
@@ -27,10 +30,11 @@ def native_inspection_kind(contract):
 def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_valid=None):
     """The caller binds this to its owned Session and records the returned evidence.
 
-    Native GCMC results and existing typed cDFT submit dossiers are supported.
+    Supports GCMC, typed cDFT submissions and site membrane model receipts.
     Other capabilities fail explicitly, without inspecting arbitrary paths.
     """
-    from .gcmc_results import TOOLS, proof_files_unchanged
+    from .gcmc_results import proof_files_unchanged
+    from .membrane import ADAPTERS
     from .recovery import RecoveryGate
 
     if not isinstance(step_id, str) or not step_id or len(step_id) > 256:
@@ -48,7 +52,8 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
         return {'status': 'unsupported', 'read_only': True, 'executed': False,
                 'step_id': step_id, 'error': 'native result inspection is not implemented for this tool/action',
                 'supported_capabilities': {'run_gcmc_isotherm':['native_results'],'run_gcmc_batch':['native_results'],
-                                           'run_cdft':['submit:existing_typed_dossier']},
+                                           'run_cdft':['submit:existing_typed_dossier'],
+                                           **{name: ['membrane_native'] for name in ADAPTERS}},
                 'available_read_only_tools':['read_file','get_tool_schema']}
     token = node.get('token')
     goal = copy.deepcopy(main.goal_contract.to_dict())
@@ -87,6 +92,11 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             raise ValueError('owned result inspection was superseded or its native attempt changed')
 
     current()
+    if native_kind == 'membrane_native':
+        from .membrane_results import inspect
+        result = inspect(runtime, state, step_id, native_binding)
+        current()
+        return result
     if is_cdft:
         return _inspect_cdft_dossier(runtime,state,node,goal,step_id,current)
     proof = runtime._gcmc_result_repair_proof(step_id, token, inspection=True)
@@ -200,8 +210,16 @@ def _inspect_cdft_dossier(runtime,state,node,goal,step_id,current):
                 stat=os.fstat(fd);linked=os.stat(fact['path'],follow_symlinks=False)
                 keys=('st_ino','st_size','st_mtime_ns','st_ctime_ns')
                 actual=tuple(getattr(stat,k) for k in keys)
-                if actual!=tuple(getattr(linked,k) for k in keys) or actual!=tuple(fact[k] for k in ('inode','size','mtime_ns','ctime_ns')):
+                if actual != tuple(getattr(linked, k) for k in keys) or actual[:2] != (fact['inode'], fact['size']):
                     raise ValueError('native cDFT evidence changed after verification')
+                if actual[2:] != (fact['mtime_ns'], fact['ctime_ns']):
+                    # Reopen once on metadata drift. Require the very same
+                    # inode, bytes and stable visible file through the reread.
+                    _, fresh = files.read(fact['path'])
+                    if (fresh['sha256'] != fact['sha256'] or
+                            actual != tuple(fresh[k] for k in ('inode', 'size', 'mtime_ns', 'ctime_ns'))):
+                        raise ValueError('native cDFT evidence changed after verification')
+                    fact.update(fresh)
             finally:os.close(fd)
         for name in absent:
             try:fd=_owned_fd(runtime.root,Path(name))

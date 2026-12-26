@@ -7,6 +7,16 @@ from pathlib import Path
 from .owner_review_diagnostics import ReviewFailure
 
 
+def _bound_inspections(requested, inspected, binding):
+    """Keep fresh inspection IDs, tolerating only this attempt's ancillary receipts."""
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 8:
+        return []
+    ancillary = {binding["dossier_call_id"], binding["producer_call_id"]}
+    if any(not isinstance(item, str) or item not in inspected | ancillary for item in requested):
+        return []
+    return list(dict.fromkeys(item for item in requested if item in inspected))
+
+
 def run_owner_review(actor, event, *, control_valid):
     from .agent import Agent
     from .defns import resolve_agent, _tool
@@ -46,20 +56,48 @@ def run_owner_review(actor, event, *, control_valid):
     guard()
     role=Agent(name=original.name,model=original.model,max_turns=3,
         instructions=('Review only this exact native workflow node and attempt against its approved scientific contract. '
-            'Read the supplied dossier first. Inspect fresh native results where needed. Unknown convergence remains unknown. '
+            'Review the dossier and the supplied fresh native inspection. Cite its inspection_call_id for finish. Unknown convergence remains unknown. '
             'Do not assume numeric presence proves convergence, completeness or scientific suitability. '
             'Use finish_workflow_node only to REQUEST the original controller finish gate with actual inspection call IDs. '
             'This dialogue cannot finish, submit, retry, revalidate, write, cancel, change scope or hand off. '
             'If evidence is unsupported or insufficient, explain the missing evidence and stop. Never invent success.'),
         functions=[_tool(n)for n in ('inspect_workflow_result','read_file','finish_workflow_node')])
     restriction=role.instructions
-    role.instructions=lambda context:original.get_instructions(context)+'\n[NATIVE RESTRICTED SCIENTIFIC REVIEW]\n'+restriction
+    role.instructions = restriction + (
+        " Evaluate method, inputs, units and scope. A negative screening outcome can be valid. "
+        "Keep predictions, historical measurements and physical validation distinct. "
+        "Any unresolved scientific caveat must remain visible in the conclusion.")
     previous=actor.current_agent
     actor.current_agent=role
     start=len(actor.memory.tool_call_log)
-    actor.messages.append({'role':'user','content':'[NATIVE SCIENTIFIC OWNER REVIEW]\n'+json.dumps(event,ensure_ascii=False,default=str)})
     evidence_ids=set();finish=None;summary='';used=0;remaining=8*1024*1024
     try:
+        # Inspection is mandatory for any finish. Execute it against the bound
+        # step before calling the model, then give the reviewer its real ID.
+        callback = getattr(actor, "_on_workflow_result_inspect", None)
+        if not callable(callback):
+            raise ReviewFailure("identity_mismatch")
+        raw = callback(binding["step_id"])
+        guard()
+        if (not isinstance(raw, dict) or raw.get("status") != "inspected" or raw.get("read_only") is not True
+                or raw.get("contract") != contract or raw.get("job_ids") != binding["job_ids"]
+                or any(raw.get(k) != binding[k] for k in ("step_id", "token", "attempt_id", "workflow_id", "plan_version", "goal_version"))
+                or raw.get("owner") != [binding["username"], binding["conv_id"]]
+                or raw.get("source_execution_call_id") != binding["producer_call_id"]
+                or any(raw.get(k) for k in ("error", "blocked", "unsupported"))):
+            raise ReviewFailure("evidence_invalid")
+        actor.memory.record_tool_call(role.name, "inspect_workflow_result", {"step_id": binding["step_id"]},
+                                      json.dumps(raw, ensure_ascii=False, allow_nan=False))
+        inspection_id = actor.memory.tool_call_log[-1]["call_id"]
+        evidence_ids.add(inspection_id)
+        used += 1
+        dossier = copy.deepcopy(event["payload"].get("validation_dossier") or {})
+        if dossier.get("method_facts") == raw.get("method_facts"):
+            dossier.pop("method_facts")
+        review = dict(inspection_call_id=inspection_id, inspection=raw, validation_dossier=dossier)
+        actor.messages.append({"role": "user", "content": "[NATIVE SCIENTIFIC OWNER REVIEW]\n" +
+                               json.dumps(review, ensure_ascii=False, default=str)})
+        actor._checkpoint("scientific_owner_review_native_calls")
         for _ in range(3):
             guard()
             response=actor._call_api(role)
@@ -114,16 +152,24 @@ def run_owner_review(actor, event, *, control_valid):
                         guard()
                     elif call.name=='finish_workflow_node' and set(params)=={'step_id','evidence_call_ids','conclusion'}:
                         ids=params.get('evidence_call_ids');conclusion=params.get('conclusion')
-                        if (params.get('step_id')==binding['step_id'] and isinstance(ids,list) and 0<len(ids)<=8
-                                and all(isinstance(cid,str) and cid in evidence_ids for cid in ids)
-                                and isinstance(conclusion,str) and 0<len(conclusion.strip())<=16000):
-                            finish=copy.deepcopy(params)
-                            raw={'ok':True,'finish_requested':True,'applied':False,'scientific_acceptance':False}
+                        inspections = _bound_inspections(ids, evidence_ids, binding)
+                        if (params.get("step_id") == binding["step_id"] and inspections
+                                and isinstance(conclusion, str) and 10 <= len(conclusion.strip()) <= 16000):
+                            finish = {**copy.deepcopy(params), "evidence_call_ids": inspections}
+                            raw = dict(ok=True, finish_requested=True, applied=False, scientific_acceptance=False)
+                        else:
+                            raw = dict(blocked=True, executed=False, step_id=binding["step_id"],
+                                       valid_inspection_ids=sorted(evidence_ids),
+                                       reason="Cite the current inspection and give a factual conclusion of at least 10 characters.")
                 guard()
                 encoded=json.dumps(raw,ensure_ascii=False,default=str)
                 failed=not isinstance(raw,dict) or bool(raw.get('error') or raw.get('blocked') or raw.get('isError') or raw.get('ok')is False)
                 actor.memory.record_tool_call(role.name,call.name,params,encoded,failed=failed)
-                if eligible:evidence_ids.add(actor.memory.tool_call_log[-1]['call_id'])
+                if eligible:
+                    inspection_id = actor.memory.tool_call_log[-1]['call_id']
+                    evidence_ids.add(inspection_id)
+                    # The durable call is recorded before exposing its actual ID to the reviewer.
+                    encoded = json.dumps({**raw, 'inspection_call_id': inspection_id}, ensure_ascii=False)
                 results.append({'type':'tool_result','tool_use_id':call.id,'content':encoded})
             actor.messages.append({'role':'user','content':results})
             actor._checkpoint('scientific_owner_review_native_calls')

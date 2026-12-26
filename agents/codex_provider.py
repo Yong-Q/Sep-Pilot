@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -175,7 +176,7 @@ def _isolated_command(root: Path, model: str) -> list[str]:
         "--setenv", "PATH", "/opt/node/bin:/usr/bin:/bin",
         "--setenv", "NO_COLOR", "1",
         "--chdir", "/work",
-        "/opt/node/bin/codex", "exec", "--ephemeral", "--ignore-user-config",
+        "/opt/node/bin/codex", "exec", "--json", "--ephemeral", "--ignore-user-config",
         "--ignore-rules", "--sandbox", "read-only", "--skip-git-repo-check",
         # ShellTool gates registration of exec_command/write_stdin in CLI
         # 0.163.0. UnifiedExec opt-outs are ignored, so disable the parent gate.
@@ -266,6 +267,45 @@ def _finite_json_float(value: str) -> float:
     return number
 
 
+def _response_identity(events: str, payload: dict) -> str | None:
+    """Bind the CLI's final message to the validated answer, scoped to its thread."""
+    if not events:
+        # Legacy transports expose no provenance. Mandatory report stages
+        # reject an absent ID, while ordinary chat remains compatible.
+        return None
+    thread = message = None
+    started = complete = False
+    try:
+        for line in events.splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            kind = event["type"]
+            if kind == "thread.started":
+                if thread is not None:
+                    raise ValueError
+                thread = event["thread_id"]
+            elif kind == "turn.started":
+                if not thread or started:
+                    raise ValueError
+                started = True
+            elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+                if not started or complete:
+                    raise ValueError
+                message = event["item"]
+            elif kind == "turn.completed":
+                complete = True
+            elif kind == "turn.failed":
+                raise ValueError
+        if (complete and message and json.loads(message["text"]) == payload
+                and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", thread)
+                and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", message["id"])):
+            return f"codex:{thread}:{message['id']}"
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise CodexProviderError("Codex response provenance does not match the final answer")
+
+
 def call_codex_model(
     system: str,
     messages: list[dict],
@@ -278,9 +318,9 @@ def call_codex_model(
 ) -> SimpleNamespace:
     """Return Claude-compatible content blocks from one isolated CLI model turn.
 
-    The CLI is ephemeral and read-only. Its own stdout/stderr is captured and
-    discarded, never persisted to the scientific session. Only the validated
-    JSON response enters the host agent's history.
+    The CLI is ephemeral and read-only. Only the validated answer and its
+    thread-scoped final message identity leave the provider. Raw event streams
+    and diagnostics stay out of the scientific session.
     """
     if interrupted and interrupted():
         return SimpleNamespace(content=[], stop_reason="interrupted")
@@ -291,6 +331,8 @@ def call_codex_model(
             raise CodexProviderError("Required tool is unavailable")
     try:
         transcript = _as_json(messages)
+        from .request_budget import project_attachments
+        transcript, images = project_attachments(transcript, for_cli=True)
         json.dumps(transcript, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         raise CodexProviderError("Conversation could not be serialized") from None
@@ -323,6 +365,10 @@ def call_codex_model(
         answer_file = root / "answer.json"
         schema_file.write_text(json.dumps(_REPLY_SCHEMA), encoding="utf-8")
         command = _isolated_command(root, model)
+        for index, data in enumerate(images):
+            image = root / f"image-{index}.png"
+            image.write_bytes(data)
+            command[-1:-1] = ["--image", f"/work/{image.name}"]
         try:
             completed = _invoke_cli(command, input=prompt, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -343,5 +389,5 @@ def call_codex_model(
         except (OSError, ValueError):
             raise CodexProviderError("Codex returned no valid JSON response") from None
         blocks = _validate_reply(payload, tools, tool_choice)
-        return SimpleNamespace(content=blocks,
+        return SimpleNamespace(id=_response_identity(completed.stdout, payload), content=blocks,
                                stop_reason="tool_use" if payload["tool_calls"] else "end_turn")

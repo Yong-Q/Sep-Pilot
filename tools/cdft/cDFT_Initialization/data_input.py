@@ -664,11 +664,19 @@ def _publish_regenerated_inputs(arguments):
             fcntl.flock(directory, fcntl.LOCK_EX)
             before = os.fstat(directory)
             names = set()
-            with os.scandir(directory) as entries:
-                for index, entry in enumerate(entries):
-                    if index >= reader.MAX_ENTRIES:
-                        raise ValueError('native output directory exceeds entry bound')
-                    if entry.name.endswith('.dat'): names.add(entry.name)
+            # A directory descriptor opened before the lock can retain a stale
+            # enumeration on node-local rootfs. Open a fresh cursor on the same
+            # pinned directory while retaining the original lock through commit.
+            cursor = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                with os.scandir(cursor) as entries:
+                    for index, entry in enumerate(entries):
+                        if index >= reader.MAX_ENTRIES:
+                            raise ValueError('native output directory exceeds entry bound')
+                        if entry.name.endswith('.dat'):
+                            names.add(entry.name)
+            finally:
+                os.close(cursor)
             if names:
                 if names != expected:
                     raise FileExistsError('partial or extra native inputs; choose a fresh input_dir')

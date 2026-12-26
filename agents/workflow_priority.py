@@ -73,13 +73,17 @@ def order_events(events, state):
             node = state['nodes'].get(step, {})
             kind = event.get('kind')
             safety = kind in {'worker_uncertain', 'tool_uncertain'}
+            recovery = (kind == "worker_failure_recovery"
+                        and node.get("status") in {"failed", "validation_failed"}
+                        and ((event.get("payload") or {}).get("failure_recovery") or {}).get("stage")
+                        in {"diagnosis", "repair"})
             review = (kind in {'worker_prefinish', 'worker_scientific_owner_review'}
                       and node.get('status') == 'prefinish')
             stamp = event.get('time', index)
             if type(stamp) not in (float, int) or not math.isfinite(stamp):
                 stamp = index
             score = scores.get(step, (0, 0, 0)) if review else (0, 0, 0)
-            return (0 if safety else 1 if review else 2, *(-v for v in score), stamp, index)
+            return (0 if safety else 1 if recovery else 2 if review else 3, *(-v for v in score), stamp, index)
         return [event for _, event in sorted(enumerate(ordered), key=key)]
     except (ValueError, TypeError, KeyError, AttributeError):
         return ordered

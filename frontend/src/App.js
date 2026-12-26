@@ -355,6 +355,8 @@ const TOOL_LABELS = {
   inspect_path: '检查输入', inspect_run: '检查作业', grep_search: '定位产物', read_file: '读取结果',
   generate_structure: '生成结构', run_pacman_charge: '框架赋电荷', validate_framework_charges: '电荷验收',
   run_cdft: 'cDFT 计算', run_gcmc_isotherm: 'GCMC 等温线', run_gcmc_batch: 'GCMC 批量筛选',
+  ml_membrane_design: '膜材料逆向设计', ml_membrane_surrogate: '吸附与扩散代理模型',
+  ml_unimof_predict: 'Uni-MOF 吸附预测',
   run_pore_analysis: '孔结构分析', run_henry: 'Henry 系数', query_literature: '文献核验',
 };
 

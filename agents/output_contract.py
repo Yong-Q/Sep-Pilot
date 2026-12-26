@@ -100,3 +100,39 @@ def artifact_is_valid(fact, baseline=None, *, started_at, read_only=False, verif
     if isinstance(started_at, bool) or not math.isfinite(started) or started <= 0:
         return False
     return fact != baseline and mtime >= started * 1_000_000_000
+
+
+
+def verified_write_artifact(node, root, artifacts, fresh=None):
+    """Return None for legacy receipts, otherwise require the exact file written."""
+    from .recovery import result_object
+    from .report_authoring import MAX_FILE, _read
+
+    tool = node['contract']['tool']
+    if tool not in {'write_file', 'generate_scientific_report'} or len(artifacts) != 1:
+        return None
+    receipt = result_object(node.get('result'))
+    if 'file_identity' not in receipt:
+        return None
+    identity = receipt['file_identity']
+    path, prior = next(iter(artifacts.items()))
+    if not Path(path).is_relative_to(root):
+        return None
+    if (not isinstance(identity, dict) or not isinstance(prior, dict)
+            or identity.get('size') != prior.get('size')):
+        return False
+    if tool == 'write_file':
+        if receipt.get('action') != 'wrote' or receipt.get('path') != path:
+            return False
+    elif (receipt.get('status') != 'authored_verified' or receipt.get('report_file') != path
+          or receipt.get('report_sha256') != identity.get('sha256')):
+        return False
+    if fresh is None and isinstance(identity.get('size'), int) and identity['size'] > MAX_FILE:
+        return None
+    try:
+        if fresh is None:
+            _, fresh = _read(root, path, {'bytes': 0})
+        return (str(Path(root) / fresh['path']) == path
+                and all(fresh[key] == identity[key] for key in ('device', 'inode', 'size', 'sha256')))
+    except (KeyError, OSError, TypeError, ValueError):
+        return False

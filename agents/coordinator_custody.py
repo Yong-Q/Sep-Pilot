@@ -4,7 +4,9 @@ Native role and GoalContract data choose the boundary. No user/material keyword,
 tool argument, file extension, or model-provided context grants execution.
 """
 
-_DOMAIN_TOOLS=frozenset({
+from .membrane import ADAPTERS as MEMBRANE_TOOLS
+
+_DOMAIN_TOOLS=frozenset(MEMBRANE_TOOLS) | frozenset({
     'generate_structure','run_pacman_charge','run_cdft','run_gcmc_isotherm',
     'run_gcmc_batch','run_isotherm_chain','run_henry','run_henry_chain',
     'run_vasp','run_md_optimize','run_string_tst','run_external_potential',

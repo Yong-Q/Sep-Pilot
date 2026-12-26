@@ -298,3 +298,14 @@ fig.tight_layout();fig.savefig('/output/native-md.png')
     assert 'convergence remains unknown' in text
     assert calls==['plot','visual','author','review']
     assert all(path.read_bytes()==raw for path,raw in before.items())
+
+
+def test_md_timestamp_drift_requires_native_byte_identity(md_case):
+    root, _, state, _ = md_case
+    source = state["nodes"]["md"]
+    path = root / "native-md/md_result.json"
+    source["artifacts"][str(path)]["mtime_ns"] = 1
+    assert sources_unchanged(root, packet(md_case))
+    source.pop("validation_dossier")
+    with pytest.raises(ValueError, match="changed since its accepted producer artifact"):
+        packet(md_case)

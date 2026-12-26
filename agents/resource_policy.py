@@ -6,7 +6,11 @@ CPU workload. Node names and partition names are never GPU-capacity evidence.
 import copy
 import re
 
+from .membrane import DESIGN, SURROGATE, UNIMOF
+
 _NATIVE = {
+    SURROGATE: {"default_cpus": 4, "default_memory_mb": 10240, "gpus": 0, "excluded_nodes": ["node06"]},
+    UNIMOF: {"default_cpus": 2, "default_memory_mb": 5120, "gpus": 0, "excluded_nodes": ["node06"]},
     # Adapter launches one LAMMPS MPI task with four ranks by default.
     'run_md_optimize': {'default_cpus': 4, 'gpus': 0},
     # Preserve the adapter's existing excluded-device constraint in review too.
@@ -36,6 +40,10 @@ def apply_resource_allocation(arguments, allocation, properties):
 
 
 def native_requirements(tool, arguments=None):
+    if tool == DESIGN:
+        heavy = any((arguments or {}).get(key) for key in ('rebuild', 'edit', 'frank_wolfe', 'list_seeds'))
+        return {'default_cpus': 2 if heavy else 1, 'gpus': 0, 'excluded_nodes': ['node06'],
+                'default_memory_mb': 6144 if heavy else 1024}
     if tool == 'run_pacman_charge' and (arguments or {}).get('method', 'pacmof') == 'pacman':
         return {'default_cpus': 4, 'gpus': 1, 'excluded_nodes': ['gpu3']}
     return copy.deepcopy(_NATIVE.get(tool, {'default_cpus': 1, 'gpus': 0}))

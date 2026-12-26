@@ -545,6 +545,19 @@ def complete_compute_contract(node, step_id, project_root, conversation_root):
     from .output_contract import output_path, normalize_output
     from fnmatch import fnmatchcase
     result = copy.deepcopy(node)
+    from .membrane import ADAPTERS, DESIGN, RESULT
+    if result.get('tool') in ADAPTERS:
+        args = result.setdefault('arguments', {})
+        if result['tool'] == DESIGN and args.get('edit') and args.get('seed'):
+            # A direct edit already rebuilds its sole named seed.
+            if args.get('rebuild') is True:
+                args.pop('rebuild')
+            if type(args.get('seed_count')) is int and args['seed_count'] == 1:
+                args.pop('seed_count')
+        folder = Path(conversation_root) / 'ml' / hashlib.sha256(step_id.encode()).hexdigest()[:24]
+        destination = args.setdefault('output_dir', str(folder))
+        result['expected_outputs'] = [str(Path(destination) / RESULT)]
+        return result
     if result.get('tool') in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         from .gcmc_results import native_output_contract
         original=[normalize_output(value) for value in result.get('expected_outputs',[])]
