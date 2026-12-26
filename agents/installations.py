@@ -146,13 +146,18 @@ def installation_profile(tool, arguments):
     return {}
 
 
+def _implementation_root(tool, project_root):
+    # A deployed release can share persistent state with an older checkout.
+    return Path(__file__).resolve().parents[1] if tool in MEMBRANE_TOOLS else Path(project_root)
+
+
 def changed_executor(entry, project_root):
     current = executor_fingerprint(entry['tool'], project_root)
     previous = entry.get('runtime_fingerprint')
     if previous:
         return previous != current
     for name in ['agents/registry.py'] + IMPLEMENTATIONS.get(entry['tool'], []):
-        file = Path(project_root) / name
+        file = _implementation_root(entry['tool'], project_root) / name
         if file.is_file() and file.stat().st_mtime > entry.get('failed_at', entry.get('started_at', float('inf'))):
             return True
     return False
@@ -160,8 +165,9 @@ def changed_executor(entry, project_root):
 
 def executor_fingerprint(tool, project_root):
     root = Path(project_root)
-    files = [root / name for name in ('agents/registry.py', 'agents/resource_policy.py',
-             'agents/resource_review.py', 'agents/node_inventory.py', 'agents/slurm.py', 'env/node_policy.json')] + [root / p for p in IMPLEMENTATIONS.get(tool, [])]
+    code = _implementation_root(tool, root)
+    files = [code / name for name in ('agents/registry.py', 'agents/resource_policy.py',
+             'agents/resource_review.py', 'agents/node_inventory.py', 'agents/slurm.py', 'env/node_policy.json')] + [code / p for p in IMPLEMENTATIONS.get(tool, [])]
     files.append(Path(os.environ['BIMEM_RUNTIME_CONFIG']).expanduser()
                  if os.environ.get('BIMEM_RUNTIME_CONFIG') else root / 'config/runtime.json')
     files.append(root / 'env/tools.json')
@@ -380,7 +386,7 @@ def inspect_installation(tool, arguments, config):
         return {'ok': False, 'error': 'No installation profile registered for this tool', 'verified_tool': tool}
     implementations = []
     for relative in IMPLEMENTATIONS.get(tool, []):
-        file = root / relative
+        file = _implementation_root(tool, root) / relative
         check(relative, file)
         if file.is_file():
             raw = file.read_bytes()

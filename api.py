@@ -1501,7 +1501,7 @@ async def _review_answer_delivery(conv, event):
         raise
 
 
-async def _gate_answer_delivery(conv, turn_uid, query, result):
+async def _gate_answer_delivery(conv, turn_uid, query, result, *, revision_of=None, reviewed_event=None):
     from agents.answer_delivery import draft_identity, digest, sources_unchanged, persist_draft, limited_answer
     actor = conv.session
     make_event = getattr(actor, 'scientific_review_event', None)
@@ -1513,12 +1513,14 @@ async def _gate_answer_delivery(conv, turn_uid, query, result):
         return (conv.session is actor and _api_turn_is_current(conv, turn_uid)
                 and digest(actor.goal_contract.to_dict()) == goal_sha)
     if not control_current(): return None
-    collecting = asyncio.create_task(asyncio.to_thread(make_event, query, result))
-    try:
-        event = await asyncio.shield(collecting)
-    except asyncio.CancelledError:
-        await _finish_pending_io(collecting)
-        raise
+    event = reviewed_event
+    if event is None:
+        collecting = asyncio.create_task(asyncio.to_thread(make_event, query, result))
+        try:
+            event = await asyncio.shield(collecting)
+        except asyncio.CancelledError:
+            await _finish_pending_io(collecting)
+            raise
     if not control_current(): return None
     if not event:
         if getattr(actor, '_answer_completion_candidate', False): actor.task_complete = True
@@ -1544,6 +1546,8 @@ async def _gate_answer_delivery(conv, turn_uid, query, result):
     conv.current_status = '正在核验证据'
     conv.current_reasoning = '计算结果已保留，正在核对答复中的事实与限制。'
     record = {**draft, 'phase':'verifying', 'review_status':'pending', 'owner_pid':os.getpid()}
+    if revision_of:
+        record["revision_of"] = revision_of
     actor._active_answer_delivery_id = draft['draft_id']
     context['answer_delivery'] = record
     _workflow_events.publish(conv.username, conv.conv_id)
@@ -1570,6 +1574,33 @@ async def _gate_answer_delivery(conv, turn_uid, query, result):
         record['review_evidence_call_ids'] = [c['call_id'] for c in receipt.get('evidence_calls',[])[:144] if c.get('call_id')]
         unchanged = await asyncio.to_thread(sources_unchanged, draft['sources'])
         if not current(): return None
+        issues = receipt.get("scientific_review", {}).get("issues") or []
+        revise = getattr(actor, "revise_scientific_answer", None)
+        if (not revision_of and unchanged and callable(revise) and issues and draft["runtime_completed"]
+                and draft["native_bindings"] and receipt.get("review_status") == "rejected_content"):
+            conv.current_status = "正在根据监督意见修正答复"
+            try:
+                corrected = await _durable_io(_owned_conversation_io, conv, revise, event, issues)
+                if not current():
+                    return None
+                if corrected and corrected != result and await asyncio.to_thread(sources_unchanged, draft["sources"]):
+                    revised = await asyncio.to_thread(make_event, query, corrected)
+                    from agents.answer_delivery import source_references
+                    if (current() and revised and not revised["payload"].get("source_gaps")
+                            and set(draft["sources"]) <= set(source_references(revised))):
+                        record.update(phase="superseded", review_status="rejected_content", issues=issues)
+                        await save()
+                        if not current():
+                            return None
+                        actor.task_complete = original_complete
+                        return await _gate_answer_delivery(conv, turn_uid, query, corrected,
+                                                           revision_of=draft["draft_id"], reviewed_event=revised)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                record["revision_failure"] = type(error).__name__
+            if not current():
+                return None
         verified = (unchanged and receipt.get('review_status') == 'verified'
                     and receipt.get('scientific_review',{}).get('passed') is True)
         text = result if verified else limited_answer(event, receipt.get('reason') or '; '.join(

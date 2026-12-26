@@ -257,3 +257,53 @@ def test_only_the_answered_question_is_retired():
     assert not answered_decision(dict(event, payload=dict(decision_id="other")), session)
     session._pending_user_interaction = {"params": {"decision_id": "id"}}
     assert not answered_decision(event, session)
+
+
+@pytest.mark.parametrize("second_pass", [True, False])
+def test_one_revision_is_reviewed_before_publication(tmp_path, monkeypatch, second_pass):
+    import asyncio
+    import api
+    from agents.answer_delivery import digest
+
+    root = tmp_path / "u/c/evidence"
+    root.mkdir(parents=True)
+    source = root / "source.json"
+    source.write_text("{}")
+    proof = dict(path=str(source), sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    attempts = []
+
+    def evidence(query, answer):
+        return dict(event_id=digest(answer), kind="scientific_review", payload=dict(
+            question=query, answer=answer, runtime_completed=True, native_bindings=[dict(step_id="score")],
+            native_result_sources=[proof], source_gaps=[]))
+
+    async def review(conv, event):
+        attempts.append(event["payload"]["answer"])
+        passed = second_pass and len(attempts) > 1
+        return dict(review_status="verified" if passed else "rejected_content",
+                    scientific_review=dict(passed=passed, issues=[] if passed else ["wrong threshold"]))
+
+    monkeypatch.setattr(api, "_review_answer_delivery", review)
+    actor = SimpleNamespace(scientific_review_event=evidence, context={}, goal_contract=GoalContract(),
+                            _evidence_root=root, task_complete=True,
+                            revise_scientific_answer=lambda event, issues: "corrected")
+    conv = SimpleNamespace(session=actor, current_uid="turn", username="u", conv_id="c",
+                           interrupt_requested=False, interrupt_message="")
+    result = asyncio.run(api._gate_answer_delivery(conv, "turn", "question", "candidate"))
+    assert attempts == ["candidate", "corrected"]
+    assert (result == "corrected") is second_pass
+    assert actor.context["answer_delivery"]["revision_of"]
+    assert len(list(root.glob("answer-draft-*.json"))) == 2
+    assert not actor._active_answer_delivery_id
+
+
+@pytest.mark.parametrize("tool", ADAPTERS)
+def test_installed_membrane_code_uses_release_not_state_directory(tmp_path, monkeypatch, tool):
+    import sys
+    from agents import installations, membrane
+
+    monkeypatch.setattr(membrane, "installation", lambda *_: {"python": sys.executable})
+    result = installations.inspect_installation(tool, {}, AgentConfig(project_root=tmp_path))
+    assert result["ok"]
+    assert all(Path(row["path"]).parent.parent == Path(membrane.__file__).resolve().parents[1]
+               for row in result["implementation_files"])
