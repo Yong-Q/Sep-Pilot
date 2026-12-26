@@ -12,6 +12,10 @@ Plan calculations, follow their execution, and organize traceable results from a
 
 Sep-Pilot brings conversations, task graphs, and computational tools together in one workspace. Researchers can describe a goal, provide structures and parameters, review a plan, and follow jobs. The system coordinates specialist agents according to task dependencies and organizes results, figures, and reports. Available calculations depend on the installed software, resources, and configuration of the deployment environment.
 
+![A membrane screening request beside its proposed task graph](docs/figures/03_platform.png)
+
+*Workspace concept (BiMemAgent branding), not a screenshot of the current Sep-Pilot interface. The settings and job logs are illustrative.*
+
 ![SEP-PILOT agent collaboration architecture](docs/architecture-overview.png)
 
 The diagram shows the principal roles and data flow. The lifecycle diagram shows how a Slurm node advances from dispatch through monitoring and result verification. [Slurm workflow lifecycle](docs/autonomous-science-validation.md#slurm-workflow-lifecycle)
@@ -34,6 +38,12 @@ Independent nodes can run concurrently. For a Slurm calculation, the executor re
 The agent that encounters a missing file can consult the task's source index and continue. Repeated failures can reach the supervisor and repair agent, which pass the coordinator a proposed change and the evidence needed to verify it. The operations panel shows which role has received the handoff.
 
 Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
+
+### Example: screening membranes for CO₂/N₂ separation
+
+![Parallel GCMC, cDFT and MD calculations feed into verification, recovery and candidate ranking](docs/figures/05_scheme1.png)
+
+*The curves and rankings illustrate the workflow, not results from a simulation run.*
 
 ## Quick start
 
