@@ -64,3 +64,39 @@ def test_reservation_alone_cannot_commit_without_native_presentation_proof(monke
     with pytest.raises(ValueError, match='recovery ownership, pause or approval'):
         store.activate('w', goal['approved_nodes'], goal, 'owner', 'conv', recovery_proof=claim)
     assert store.snapshot('w')['plan_version'] == 6
+
+
+def test_repeat_activation_stays_blocked_without_store_transaction(monkeypatch):
+    rt, state, *_ = runtime_fixture(monkeypatch)
+    proof = rt._approved_activation_candidate(state)
+    state["activation_recovery"] = dict(proof, status="blocked")
+    assert rt._recover_approved_activation(state) is True
+
+
+def test_outbox_batches_only_successful_emissions(tmp_path, monkeypatch):
+    rt = object.__new__(pw.ParallelWorkflow)
+    rt.workflow_id = "w"
+    path = tmp_path / "workflow.json"
+    outbox = {i: dict(event_id=i, kind="ready", payload={}, sent=False) for i in "abcd"}
+    path.write_text(json.dumps({"workflows": {"w": {"outbox": outbox}}}))
+    rt.store = pw.WorkflowStore(path)
+    commits = []
+    commit = rt.store.events_sent
+
+    def record(workflow, ids):
+        commits.append(ids)
+        commit(workflow, ids)
+
+    def emit(kind, payload, event_id):
+        if event_id == "c":
+            raise OSError("interrupted")
+
+    monkeypatch.setattr(rt.store, "events_sent", record)
+    rt.lifecycle = SimpleNamespace(emit=emit)
+    with pytest.raises(OSError):
+        rt.flush_events()
+    assert commits == [["a", "b"]]
+    rt.lifecycle.emit = lambda *_: None
+    rt.flush_events()
+    rt.flush_events()
+    assert commits == [["a", "b"], ["c", "d"]]

@@ -1812,8 +1812,13 @@ class WorkflowStore:
                 'event_id': event_id, 'kind': kind, 'payload': copy.deepcopy(payload), 'sent': False})
 
     def event_sent(self, workflow_id, event_id):
+        self.events_sent(workflow_id, [event_id])
+
+    def events_sent(self, workflow_id, event_ids):
         with json_transaction(self.path) as data:
-            data['workflows'][workflow_id]['outbox'][event_id]['sent'] = True
+            outbox = data['workflows'][workflow_id]['outbox']
+            for event_id in event_ids:
+                outbox[event_id]['sent'] = True
 
     def materialize_dependency_inputs(self, workflow_id, project_root, *, observed_state=None):
         """Persist current direct-dependency inputs, avoiding proven no-op transactions.
@@ -2680,6 +2685,10 @@ class ParallelWorkflow:
         proof = self._approved_activation_candidate(state, paused)
         if proof is None:
             return False
+        # A prior attempt for this exact approval already blocks scheduling.
+        # New approvals still need a fresh atomic reservation.
+        if (state.get("activation_recovery") or {}).get("key") == proof["key"]:
+            return True
         claimed = self.store.reserve_approved_activation(self.workflow_id, proof)
         if claimed is None:
             return True  # Preserve the bound and keep monitoring existing jobs.
@@ -3936,10 +3945,16 @@ class ParallelWorkflow:
 
     def flush_events(self, observed_state=None):
         state = self.snapshot() if observed_state is None else observed_state
-        for event in state.get('outbox', {}).values():
-            if not event['sent']:
-                self.lifecycle.emit(event['kind'], event['payload'], event['event_id'])
-                self.store.event_sent(self.workflow_id, event['event_id'])
+        delivered = []
+        try:
+            for event in state.get('outbox', {}).values():
+                if not event['sent']:
+                    self.lifecycle.emit(event['kind'], event['payload'], event['event_id'])
+                    delivered.append(event['event_id'])
+        finally:
+            # A crash before acknowledgement is safe: emit deduplicates by ID.
+            if delivered:
+                self.store.events_sent(self.workflow_id, delivered)
 
     def _notify_changed_executor(self, state, step_id, node, fingerprints):
         """Expose a fresh read-only diagnostic after a deployed executor fix."""
