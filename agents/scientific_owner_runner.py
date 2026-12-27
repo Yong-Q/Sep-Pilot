@@ -43,6 +43,50 @@ def _read_window(data, params):
                 sha256=hashlib.sha256(data).hexdigest(), sha256_scope="source_file", content=content)
 
 
+def _prefetch_screening_batch(scope, paths, inspection, dossier):
+    """Give the owner the complete small returned batch in its first model turn."""
+    from .membrane import DESIGN, RESULT
+    from .membrane_results import reviewed_batch
+
+    facts = (inspection.get("method_facts") or {}).get("membrane_native")
+    if (not isinstance(facts, dict) or facts.get("tool") != DESIGN
+            or facts.get("summary", {}).get("mode") != "archive_screen"
+            or dossier.get("verdict") != "pass" or dossier.get("failed_items") or dossier.get("reasons")
+            or type(facts.get("count")) is not int or not 0 < facts["count"] <= 30
+            or facts["count"] <= len(facts.get("sample", []))):
+        return None
+
+    result_path = Path(facts["root"]) / RESULT
+    if str(result_path) not in paths or not any(
+            item.get("path") == str(result_path) and 0 < item["size"] <= 1024**2
+            for item in facts["sources"]):
+        return None
+    node = {**inspection, "validation_dossier": {"method_facts": inspection["method_facts"]}}
+    try:
+        batch = reviewed_batch(scope, node, facts)
+    except (ValueError, OSError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise ReviewFailure("evidence_invalid") from exc
+    if not batch:
+        return None
+
+    # Keep diagnostics and CIF headers (including serializer caveats), without
+    # repeating the partial JSON or long coordinate dumps in the model view.
+    sources = {item["path"] for item in facts["sources"]}
+    excerpts = []
+    for item in dossier.get("diagnostic_excerpts", []):
+        path = Path(item["path"])
+        if path == Path(RESULT):
+            continue
+        if (path.suffix.lower() == ".cif" and str(result_path.parent / path) in sources
+                and item["text"].startswith("# Geometry-preserving serializer;")
+                and len(item["text"]) > 1536):
+            item = dict(item, text=item["text"][:1024] + "\n[coordinate excerpt shortened]\n"
+                        + item["text"][-256:], partial=True)
+        excerpts.append(item)
+    dossier["diagnostic_excerpts"] = excerpts
+    return batch
+
+
 def run_owner_review(actor, event, *, control_valid):
     from .agent import Agent
     from .defns import resolve_agent, _tool
@@ -92,6 +136,7 @@ def run_owner_review(actor, event, *, control_valid):
     role.instructions = restriction + (
         " Evaluate method, inputs, units and scope. A negative screening outcome can be valid. "
         "Keep predictions, historical measurements and physical validation distinct. "
+        "If returned_batch is present, it covers the returned rows in native order, not the entire archive. "
         "A read_file source hash covers the original bytes. A partial window only shows an excerpt. "
         "Any unresolved scientific caveat must remain visible in the conclusion.")
     previous=actor.current_agent
@@ -122,6 +167,11 @@ def run_owner_review(actor, event, *, control_valid):
         if dossier.get("method_facts") == raw.get("method_facts"):
             dossier.pop("method_facts", None)
         review = dict(inspection_call_id=inspection_id, inspection=raw, validation_dossier=dossier)
+        batch = _prefetch_screening_batch(scope, paths, raw, dossier)
+        if batch:
+            review["returned_batch"] = batch
+            remaining -= batch["size"]
+            guard()
         actor.messages.append({"role": "user", "content": "[NATIVE SCIENTIFIC OWNER REVIEW]\n" +
                                json.dumps(review, ensure_ascii=False, default=str)})
         actor._checkpoint("scientific_owner_review_native_calls")

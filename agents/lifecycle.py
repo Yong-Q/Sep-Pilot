@@ -102,6 +102,93 @@ def answered_decision(event, session):
             and decision.get("question") == payload.get("question") and bool(decision.get("answer")))
 
 
+def _completed_native_step(payload, runtime):
+    """A successful scheduler notice must match exactly one current executor attempt."""
+    from .workflow_result_inspection import native_inspection_kind
+
+    job = payload.get("job") or {}
+    if (job.get("state") != "COMPLETED" or job.get("terminal") is not True or job.get("failed") is not False
+            or not job.get("job_id") or not job.get("attempt_id") or not job.get("recovery_key")
+            or any(not job.get(k) or job[k] != runtime.get(k) for k in ("username", "conv_id"))):
+        return None
+    matching = [(step, node) for step, node in (runtime.get("nodes") or {}).items()
+                if node.get("attempt_id") == job["attempt_id"] and node.get("recovery_key") == job["recovery_key"]
+                and str(job["job_id"]) in set(map(str, node.get("job_ids") or []))]
+    if len(matching) != 1:
+        return None
+    step, node = matching[0]
+    if (node.get("status") not in {"prefinish", "succeeded"} or not node.get("jobs_confirmed_terminal")
+            or node["contract"]["tool"] != job.get("tool") or not native_inspection_kind(node["contract"])
+            or not (node.get("validation_dossier") or {}).get("evidence_call_id")):
+        return None
+    return step
+
+
+def defer_native_job_notice(event, runtime, conv):
+    """Let an authenticated user edit finish before routing an exact success notice."""
+    payload = event.get("payload") or {}
+    if (event.get("kind") != "job_completed" or payload.get("requires_user")
+            or event.get("supervisor") not in {"pending", "retry"}
+            or not runtime or runtime.get("user_paused") or runtime.get("status") != "needs_user"
+            or not conv.is_processing or not conv.current_uid
+            or runtime.get("pause_kind") != "failure"
+            or runtime.get("plan_version") != (runtime.get("goal_contract") or {}).get("approved_plan_version")
+            or (runtime.get("username"), runtime.get("conv_id")) != (conv.username, conv.conv_id)):
+        return False
+    step = _completed_native_step(payload, runtime)
+    if not step:
+        return False
+    node = runtime["nodes"][step]
+    dossier = node["validation_dossier"]
+    if (node.get("status") != "prefinish" or node.get("tool_returned") is not True or not node.get("token")
+            or dossier.get("verdict") != "pass" or dossier.get("attempt_id") != node["attempt_id"]
+            or dossier.get("step_id") != step or dossier.get("tool") != node["contract"]["tool"]):
+        return False
+    session = conv.session
+    goal = runtime.get("goal_contract") or {}
+    # Preserve the notice until this turn commits or exits. A failed edit
+    # leaves the ordinary failure and reconciliation handlers in control.
+    source = getattr(session, "_control_source", None) or {}
+    message = (getattr(session, "context", {}) or {}).get("last_authenticated_user_input") or {}
+    return bool(getattr(session, "_api_turn_id", None) == conv.current_uid
+                and message.get("turn_id") == source.get("turn_id")
+                and message.get("goal_version") == source.get("goal_version")
+                and runtime.get("pause_reason") == "scientific contract changed; approved plan reconciliation required"
+                and source.get("origin") == "user" and source.get("turn_id")
+                and source.get("owner") == {"username": conv.username, "conv_id": conv.conv_id}
+                and source.get("goal_version") == session.goal_contract.version
+                and type(goal.get("version")) is int and session.goal_contract.version > goal["version"])
+
+
+def owner_review_for_job_notice(event, runtime):
+    """Identify a duplicate progress wake that raced with a newly activated owner ticket."""
+    payload = event.get("payload") or {}
+    receipt = event.get("supervisor_receipt") or {}
+    if (event.get("kind") != "job_completed" or payload.get("requires_user")
+            or event.get("main_chat") not in {"pending", "retry"}
+            or event.get("supervisor") not in {"processing", "delivered"}
+            or receipt.get("next_action") != "advance_dependencies"
+            or receipt.get("suggested_changes") or receipt.get("scientific_review")
+            or receipt.get("observer_error") or receipt.get("requires_user")
+            or runtime.get("status") != "active" or runtime.get("user_paused")):
+        return None
+    step = _completed_native_step(payload, runtime)
+    if not step:
+        return None
+    node = runtime["nodes"][step]
+    dossier = node["validation_dossier"]
+    if node["status"] != "prefinish" or dossier.get("verdict") != "pass":
+        return None
+    for record in (runtime.get("scientific_owner_reviews") or {}).values():
+        binding = record.get("binding") or {}
+        if (record.get("phase") in {"required", "reviewing", "retryable"}
+                and binding.get("step_id") == step and binding.get("token") == node.get("token")
+                and binding.get("attempt_id") == node["attempt_id"]
+                and binding.get("dossier_call_id") == dossier["evidence_call_id"]):
+            return record.get("event")
+    return None
+
+
 def native_progress_receipt(event, runtime):
     """Collapse duplicate notifications only after the corresponding DAG transition.
 
@@ -142,20 +229,7 @@ def native_progress_receipt(event, runtime):
                 or payload.get("review_executed") is not False or payload.get("step_id") not in nodes):
             return None
     elif kind == "job_completed":
-        job = payload.get("job") or {}
-        if (job.get("state") != "COMPLETED" or job.get("terminal") is not True or job.get("failed") is not False
-                or not job.get("job_id") or not job.get("attempt_id") or not job.get("recovery_key")
-                or any(not job.get(k) or job[k] != runtime.get(k) for k in ("username", "conv_id"))):
-            return None
-        matching = [node for node in nodes.values()
-                    if node.get("attempt_id") == job["attempt_id"] and node.get("recovery_key") == job["recovery_key"]
-                    and str(job["job_id"]) in set(map(str, node.get("job_ids") or []))]
-        if len(matching) != 1:
-            return None
-        node = matching[0]
-        if (node.get("status") not in {"prefinish", "succeeded"} or not node.get("jobs_confirmed_terminal")
-                or node["contract"]["tool"] != job.get("tool") or not native_inspection_kind(node["contract"])
-                or not (node.get("validation_dossier") or {}).get("evidence_call_id")):
+        if not _completed_native_step(payload, runtime):
             return None
     elif kind == "worker_completed":
         node = nodes.get(payload.get("step_id")) or {}

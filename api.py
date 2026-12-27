@@ -3564,6 +3564,7 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
                 review_changed = bool(created_review) or review_changed
         if review_changed:
             await asyncio.to_thread(runtime.flush_events)
+            runtime_state = await asyncio.to_thread(runtime.snapshot)
     events = await asyncio.to_thread(store.pending)
     if not events and idle_source and runtime_state and cached_runtime is runtime:
         await asyncio.to_thread(workflow_idle.remember, conv, runtime, store, _watch,
@@ -3639,7 +3640,21 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
                 for receiver in ('supervisor','main_chat'):
                     await _durable_io(store.receipt,event['event_id'],receiver,'delivered',proof)
                 continue
-        from agents.lifecycle import answered_decision, native_progress_receipt, superseded_runtime_event
+        from agents.lifecycle import (answered_decision, defer_native_job_notice, native_progress_receipt,
+                                      owner_review_for_job_notice, superseded_runtime_event)
+        if defer_native_job_notice(event, runtime_state, conv):
+            continue
+        if review_controller is not None:
+            ticket = owner_review_for_job_notice(event, runtime_state)
+            if ticket and await asyncio.to_thread(review_controller.current_event, ticket):
+                # Leave an in-flight supervisor claim alone. A final correction
+                # or failure must still go to main, even if progress was provisional.
+                if event["supervisor"] == "delivered":
+                    await _durable_io(store.receipt, event["event_id"], "main_chat", "delivered", {
+                        "status": "notification_only", "not_resubmitted": True,
+                        "reason": "Current scientific owner review owns this terminal attempt.",
+                        "evidence_refs": [event["event_id"], ticket["event_id"]]})
+                continue
         if answered_decision(event, conv.session):
             for receiver in ("supervisor", "main_chat"):
                 if event.get(receiver) in {"pending", "retry", "waiting_user"}:
