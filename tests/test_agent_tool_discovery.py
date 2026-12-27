@@ -54,4 +54,3 @@ def test_dag_orchestrator_can_still_inspect_after_four_calls(tmp_path, monkeypat
     assert len(called) == 1
     assert session._chain_required_block('handoff_to_adsorption')
     assert session._chain_required_block('ml_membrane_design')
-
