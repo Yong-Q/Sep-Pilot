@@ -116,12 +116,16 @@ The distribution provides interfaces and workflow code. Users or deployers insta
     "mpi_executable": "/opt/mpi/bin/mpirun",
     "lammps_interface_executable": "/opt/science-env/bin/lammps-interface",
     "string_tst_executable": "/opt/string/bin/GPU_string_polyatmoic",
-    "string_tst_generate_script": "/opt/string/generate_string_inputs.py"
+    "string_tst_generate_script": "/opt/string/generate_string_inputs.py",
+    "xtb_executable": "/opt/xtb/bin/xtb",
+    "guest_forcefield_script": "/opt/guest-tools/build_guest_forcefield.py"
   }
 }
 ```
 
 **MD uses your installed LAMMPS and MPI**: set their executable locations in this configuration; LAMMPS is not bundled with the project. The MD Python environment also needs ASE. If additional dynamic libraries are required, set `software.lammps_library_path`. For cluster submissions, compute nodes must be able to access the selected programs, inputs, and working directory. Install and check other tools according to their deployment configuration.
+
+The optional guest force-field adapter requires a site-installed Python script accepting `--input`, `--name`, `--outdir` and `--charge`. Provide MOL, MOL2 or SDF with verified connectivity and an integer molecular charge. An optimized XYZ alone lacks bond orders. An installation check verifies the interpreter and adapter syntax. Verify the solver and its external dependencies on a compute node before relying on the results.
 
 Slurm partitions, nodes, resource budgets, and software paths vary by site. Configure them for your environment rather than treating an individual cluster's policy as a universal default. See [runtime configuration and recovery](docs/runtime-recovery.md).
 

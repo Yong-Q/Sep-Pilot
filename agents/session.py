@@ -2225,7 +2225,8 @@ class Session:
                     if (checksum != source["sha256"] or raw.get("call_id") != source["call_id"]
                             or raw.get("failed") is not False or not (
                                 source.get("method_facts") or source.get("evidence_scope") in {
-                                    "report_delivery_and_source_identity", "figure_delivery_and_visual_representation"})):
+                                    "report_delivery_and_source_identity", "figure_delivery_and_visual_representation",
+                                    "sandbox_derived_artifacts"})):
                         continue
                     params = {"path": str(path)}
                     observation = {"path": str(path), "sha256": checksum, "read_only": True,

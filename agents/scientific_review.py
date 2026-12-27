@@ -381,6 +381,14 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                 continue
         if remaining <= 0 or len(sources) >= 16: break
         try:
+            if node.get('contract', {}).get('tool') == 'run_analysis_sandbox':
+                from .sandbox_recipe import sandbox_review_source
+                verified = sandbox_review_source(root.parent, state, step, remaining)
+                if verified:
+                    source, size = verified
+                    sources.append(source)
+                    remaining -= size
+                continue
             if node.get('contract', {}).get('tool') in {'generate_scientific_report', 'generate_result_figures'}:
                 source, size = _completed_presentation_source(state, step, root, remaining)
                 sources.append(source)

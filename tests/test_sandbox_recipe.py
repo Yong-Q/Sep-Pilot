@@ -114,3 +114,22 @@ def test_final_attempt_selected_after_native_self_correction(finished):
     assert candidate["script_sha256"] == attempts[-1]["script_sha256"]
     assert candidate["script_sha256"] != attempts[0]["script_sha256"]
     assert root / candidate["script_path"] == Path(attempts[-1]["output_dir"]) / "script.py"
+
+
+def test_completed_sandbox_link_is_reviewable_but_never_scientific_acceptance(finished):
+    from agents.scientific_review import native_result_sources
+    from agents.answer_delivery import source_references, sources_unchanged
+    root, state = finished
+    path = root / "summary/artifacts/summary.json"
+    sources = native_result_sources(state, root / "evidence", str(path))
+    assert len(sources) == 1
+    source, = sources
+    assert source["evidence_scope"] == "sandbox_derived_artifacts"
+    assert source["scientific_acceptance"] is False and source["method_facts"] == {}
+    assert json.loads(source["artifact_observations"][0]["untrusted_data"]) == {"secret": 123}
+    refs = source_references({"payload": {"native_result_sources": sources}})
+    assert len(refs) == 4 and sources_unchanged(refs)
+    assert source["script_source"]["path"] in {name for name, _ in refs}
+    path.write_text('{"secret": 124}')
+    assert not sources_unchanged(refs)
+    assert not native_result_sources(state, root / "evidence", str(path))

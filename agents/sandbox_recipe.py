@@ -101,7 +101,7 @@ def _verify_files(files, result, contract, args):
         raise ValueError("Unknown publication protocol")
 
 
-def _candidate(files, owner, step, node, output_format):
+def _candidate(files, owner, step, node, output_format, *, review=False, remaining=0):
     contract = node["contract"]
     args = node.get("effective_arguments") or contract["arguments"]
     ref = node["result_ref"]
@@ -109,7 +109,7 @@ def _candidate(files, owner, step, node, output_format):
     if (not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", call_id)
             or ref["evidence_path"] != str(files.root / "evidence" / (call_id + ".json"))):
         return None
-    call, _ = files.read(ref["evidence_path"], as_json=True)
+    call, producer = files.read(ref["evidence_path"], as_json=True)
     result = _decoded(call["result"])
     if (not _same(args["declared_outputs"], contract["arguments"]["declared_outputs"])
             or args["output_dir"] != contract["arguments"]["output_dir"]
@@ -124,36 +124,72 @@ def _candidate(files, owner, step, node, output_format):
     checkpoint_call_witness(files, ref["checkpoint_path"], call, step_id=step, require_result_hash=True)
     script = _script(files, result, args)
     _verify_files(files, result, contract, args)
+    if review:
+        if producer["size"] > min(remaining, 2 * 1024**2):
+            return None
+        observations = []
+        preview_budget = 8192
+        for artifact in result["artifacts"]:
+            observation = {k: artifact[k] for k in ("path", "sha256", "bytes", "format")}
+            if artifact["format"] in {"csv", "json", "txt"} and artifact["bytes"] <= preview_budget:
+                from .report_authoring import _read
+                raw, fact = _read(files.root, artifact["path"], {"bytes": 0})
+                if fact["sha256"] != observation["sha256"]:
+                    return None
+                observation["untrusted_data"] = raw.decode("utf-8")
+                preview_budget -= len(raw)
+            observations.append(observation)
+        return dict(step_id=step, path=ref["evidence_path"], sha256=producer["sha256"],
+                    call_id=call_id, attempt_id=node.get("attempt_id"), job_ids=[],
+                    artifact_observations=observations, evidence_scope="sandbox_derived_artifacts",
+                    source_steps=contract.get("depends_on", []), method_facts={},
+                    input_sources=[{"path": item["source_path"], "sha256": item["sha256"]}
+                                   for item in result["inputs"]],
+                    script_source={"path": str(files.root / script), "sha256": result["script_sha256"]},
+                    typed_scientific_facts_available=False, scientific_acceptance=False), producer["size"]
     return dict(step_id=step, script_path=script, script_sha256=result["script_sha256"],
                 output_format=output_format, input_count=len(result["inputs"]),
                 output_count=len(result["artifacts"]), execution_authority=False,
                 scientific_acceptance=False)
 
 
+def sandbox_review_source(root, state, step, remaining):
+    """Re-open one referenced output set without granting scientific acceptance."""
+    return _lookup(root, state, None, selected=step, remaining=remaining)
+
+
 def sandbox_recipe_candidate(root, state, output_format):
+    return _lookup(root, state, output_format)
+
+
+def _lookup(root, state, output_format, *, selected=None, remaining=0):
     """Return at most one locator from a server-owned root and current runtime snapshot."""
     try:
         owner = {key: state[key] for key in ("username", "conv_id")}
         goal = state["goal_contract"]
         if (not all(isinstance(v, str) and v not in {"", ".", ".."} for v in owner.values())
-                or output_format not in {"json", "csv", "txt", "file"}
+                or (selected is None and output_format not in {"json", "csv", "txt", "file"})
                 or not Path(root).is_absolute() or state["plan_version"] != goal["approved_plan_version"]
                 or not 0 < len(state["nodes"]) <= 256):
             return None
         for step, node in reversed(state["nodes"].items()):
+            if selected is not None and step != selected:
+                continue
             contract = node["contract"]
             if (node["status"] != "succeeded" or node.get("phase") != "finish"
                     or not node.get("token") or node.get("tool_returned") is not True
                     or contract["tool"] != "run_analysis_sandbox" or contract["step_id"] != step
                     or not re.fullmatch(r"[\w.-]{1,128}", step)
-                    or not any(item["format"] == output_format for item in contract["arguments"]["declared_outputs"])):
+                    or (selected is None and not any(item["format"] == output_format
+                        for item in contract["arguments"]["declared_outputs"]))):
                 continue
             approved, = [item for item in goal["approved_nodes"] if item["step_id"] == step]
             if not _same(execution_contract(approved), execution_contract(contract)):
                 return None
             files = _RecipeFiles(root, owner)
             try:
-                return _candidate(files, owner, step, node, output_format)
+                return _candidate(files, owner, step, node, output_format,
+                                  review=selected is not None, remaining=remaining)
             finally:
                 files.close()
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
