@@ -123,6 +123,23 @@ def attach(document, summary, tables, *, owner, for_report):
     hints = dict(tool=tool, physical_validation=False, units=units,
                  row_pointers=["/result/" + key for key in keys if result.get(key)],
                  gas_order=result.get("gases"), direction_order=result.get("directions"))
+    # Explicitly distinguish an archived field from evidence available for
+    # recomputing that field. Parent names alone supply no numeric baseline.
+    if tool == DESIGN and result.get("mode") in {"archive_screen", "archive_rebuild"}:
+        hints["retention_basis"] = {
+            "kind": "reported_archive_fields", "fields": ["q4_retention", "D4_retention"],
+            "scope": "Label as archive-reported retention. Parent identity does not establish "
+                     "matched model, pressure, loading or diffusion conditions. Do not extend "
+                     "another source's conditions or parent baseline to these values."}
+    elif tool == UNIMOF:
+        rows = result.get("predictions", [])
+        parents = {row.get("name") for row in rows if row.get("role") == "seed" and row.get("name")}
+        hints["retention_basis"] = {
+            "kind": "within_source_only",
+            "paired_rows": [i for i, row in enumerate(rows) if row.get("parent_name") in parents],
+            "scope": "Only derive retention for paired rows with a valid positive parent prediction "
+                     "from this source. Otherwise omit it or mark unavailable. Never use archived "
+                     "parent metrics for a fresh model prediction."}
     document["format_hints"] = hints
     if not for_report:
         return

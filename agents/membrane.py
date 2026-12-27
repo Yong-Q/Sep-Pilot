@@ -28,7 +28,7 @@ EDIT = ["C_to_N", "N_to_C", "O_to_S", "S_to_O", "add_F", "remove_F", "CF3_to_CH3
 
 def schemas():
     descriptions = {
-        DESIGN: "COF C2H4/C2H6 inverse design. Screen archived predictions with two gas ratios, parent retention and floors. Optional rebuild verifies PORMAKE identity. For new designs supply seed + edit, or select from a seed inventory via input_path + edit. list_seeds optionally uses Frank-Wolfe. New edits need subsequent scoring.",
+        DESIGN: "COF C2H4/C2H6 inverse design. Screen archived predictions with two gas ratios, parent retention and floors. Optional rebuild verifies PORMAKE identity. For new designs supply seed + edit, or select from a seed inventory via input_path + edit. list_seeds optionally uses Frank-Wolfe. New edits need subsequent scoring. Archive mode reads the configured campaign automatically. The result.candidates array includes name, root, adsorption_ratio, diffusion_ratio, q4_retention and D4_retention. Archive ratios must also meet parent floors and campaign gates. Native order minimizes capacity_loss before comparing gas ratios. For extra columns or a CSV, bind the owned result JSON to a downstream run_analysis_sandbox node.",
         SURROGATE: "Frozen directional diffusion from one CIF, or both graph uptake and transport from a design result. Applies retention gates to new edits. Report uncertainty in pressure and force field.",
         UNIMOF: "Run the 39-feature Uni-MOF C2 checkpoint on a CIF or a design result. Equimolar C2H4/C2H6, 298 K nominal 1 bar, mol/L. Keep separate from graph-model predictions.",
     }

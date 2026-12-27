@@ -30,6 +30,8 @@ ml_membrane_surrogate 用设计结果预测吸附与方向扩散，默认同批�
 单 CIF 仅扩散。ml_unimof_predict 可独立对同批结构预测等摩尔 298 K 标称 1 bar 吸附。
 两种推理可并行读取同一设计产物，Uni-MOF 同批复评父结构。筛选结论可直接依据原生输出汇总给用户。每个节点独立 output_dir，唯一输出 membrane_result.json，
 下游 input_bindings.input_path 指向直接上游的 output_index 0。用 inspect_workflow_result 核对。
+档案字段按来源原样引用，未知同条件或母体证据的保留率只标档案报告值。Uni-MOF 仅在同批有母体预测时才能另算保留率。
+档案筛选由原生工具读取已配置数据，勿手工搜索底层分片。CSV 派生指标用下游沙盒读取 {step_id.output_dir}/membrane_result.json 的 result.candidates，声明所需列。
 区分档案分值、重建、新预测和物理验证。保留率需同模型同条件基准。零合格也是筛选结论，
 不因未达标改阈值；两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。"""
 
@@ -103,8 +105,8 @@ SKILLS = {
     'machine-learning': _skill('机器学习|主动学习|模型训练|训练权重|不确定性采样|active learning|machine learning|训练模型|随机森林|random forest',
         'ml_template_plan ml_active_learning_plan ml_train ml_predict ml_active_learning ml_inspect_result ml_append_labels',
         'Establish label and feature provenance. Separate acquisition, actual label collection and retraining. Keep held-out evaluation independent.'),
-    'sandbox-analysis': _skill('沙盒|自定义分析|sandbox|自定义处理|数据转换|转换成csv|转换为csv|复用脚本|reuse script',
-        'run_analysis_sandbox', 'Use a native function if it fits. For unmet data transformations bind owned inputs, declare fresh artifacts, and validate before handoff. Reuse a script only after rebinding inputs and reviewing it.'),
+    'sandbox-analysis': _skill('沙盒|自定义分析|sandbox|自定义处理|数据转换|转换成csv|转换为csv|复用脚本|reuse script|CSV|导出数据|自定义指标',
+        'run_analysis_sandbox', 'Use a native function for the scientific step. For extra calculations or columns pass the upstream output in input_files[].path using {step_id.output_dir}/filename. Read the declared /inputs/<input_id>.<suffix> and write fresh /output files. Validate before handoff. Rebind and review any prior script.'),
     'workflow-recovery': _skill('失败|重试|修复|卡住|报错|恢复任务|断点续跑|failed|retry|recover|stalled',
         'inspect_runtime diagnose_job recovery_state repair_workflow_runtime_inputs requeue_local_preparation',
         'Distinguish preflight, submitted job, output validation and delivery failures. Inspect the current failed call, preserve valid branches and verify a relevant change before requesting a bounded retry.'),
@@ -138,12 +140,22 @@ def _pattern(term):
     return re.compile(left + re.escape(term) + right, re.I)
 
 
+def _delivery_text(text):
+    """Suppress only negated presentation requests, never infer execution permission."""
+    return re.sub(
+        r'(?:不需要|不要|不用|无需|不必|不生成|不写|不画|不做|\b(?:no|without|do not (?:make|write|generate))\s+)'
+        r'(?:再|另行|另|额外|生成|输出|制作|撰写|写|画|提供|任何|[、与或及和/ ]|\band\b|\bor\b|'
+        r'图表|绘图|画图|出图|图片|图|报告|文献|参考文献|plots?\b|figures?\b|reports?\b|charts?\b)+',
+        ' ', text, flags=re.I)
+
+
 def match(query, *, tool=None, limit=4):
     text = query.strip()[:2048]
     if not text and not tool:
         return []
     exact = _aliases().get(text.casefold(), text.casefold())
     ranked = []
+    delivery = _delivery_text(text)
     for key, spec in SKILLS.items():
         score = 0
         if key == exact or _pattern('$' + key).search(text) or ('-' in key and _pattern(key).search(text)):
@@ -151,7 +163,8 @@ def match(query, *, tool=None, limit=4):
         elif tool in spec.tools or any(_pattern(name).search(text) for name in spec.tools):
             score = 120
         else:
-            score = sum(10 + min(12, len(t)) for t in spec.terms if _pattern(t).search(text))
+            target = delivery if key.startswith('nature-') else text
+            score = sum(10 + min(12, len(t)) for t in spec.terms if _pattern(t).search(target))
         if score:
             # Generic coordination hints must not crowd out a concrete method.
             penalty = 8 if key in {'jobs', 'overview', 'parallel-task-executor'} and score < 120 else 0
@@ -164,7 +177,7 @@ def _card(key, registry):
     spec = SKILLS[key]
     tools = {}
     for name in spec.tools:
-        if registry.get(name) is None:
+        if not callable(getattr(registry, 'get', None)) or registry.get(name) is None:
             continue
         owners = [role for role, agent in AGENT_REGISTRY.items() if name in agent.function_map()]
         if owners:
@@ -273,6 +286,6 @@ def event_guidance(event, registry):
     payload = event.get('payload') or {}
     tool = (payload.get('failed_call') or {}).get('tool')
     keys = ['workflow-recovery']
-    if isinstance(tool, str) and registry.get(tool):
+    if isinstance(tool, str) and callable(getattr(registry, 'get', None)) and registry.get(tool):
         keys += match('', tool=tool, limit=2)
     return context_view([_card(key, registry) for key in dict.fromkeys(keys)])

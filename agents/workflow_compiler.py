@@ -621,6 +621,16 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
             raise WorkflowContractError('conversion depending on sandbox data has an unbound literal value',{
                 'step_id':step_id,'parameter':'value','contract_code':'sandbox_literal_conversion','executed':False,
                 'next_action':'If converting a derived result, bind value to its required typed JSON property using input_bindings. If the user explicitly supplied an independent literal, preserve it and do not make that conversion depend on unrelated sandbox output.'})
+        if node.get('tool') in {'run_analysis_sandbox', 'plot_result_code'}:
+            from .workflow_patch import _sandbox_inputs
+            root = Path(conversation_root).resolve()
+            for source in _sandbox_inputs(arguments):
+                path = Path(source['path'])
+                if (not path.is_absolute() or '..' in path.parts or not path.is_relative_to(root)
+                        or path.resolve() != path):
+                    raise WorkflowContractError('sandbox input must be owned by this conversation', {
+                        'step_id': step_id, 'contract_code': 'sandbox_input_scope',
+                        'next_action': 'Bind an owned upstream file. Use a native producer to stage external data first.'})
         if node.get('tool')=='run_analysis_sandbox':
             from .output_contract import normalize_output,output_path
             from .sandbox_planning_contract import obvious_sandbox_path_issues

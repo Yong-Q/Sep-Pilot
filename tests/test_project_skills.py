@@ -145,3 +145,11 @@ def test_guide_does_not_enable_cross_domain_schema_or_execution(tmp_path):
     assert 'run_gcmc_isotherm' not in ORCHESTRATOR.function_map()
     assert '膜材料 C2H4/C2H6 专项' not in ORCHESTRATOR.get_instructions()
     assert not session.goal_contract.guard_tool_call('run_gcmc_isotherm', {})[0]
+
+
+def test_declined_deliverables_do_not_pollute_skill_selection():
+    keys = match('把结果转换成一份 CSV，不需要图或报告。')
+    assert 'sandbox-analysis' in keys and 'nature-writing' not in keys
+    assert 'nature-figure' not in match('Return CSV only, without plots or reports.')
+    assert 'nature-figure' in match('不要写报告，画图即可')
+    assert 'nature-writing' in match('写报告，不需要图')

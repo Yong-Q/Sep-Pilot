@@ -12,6 +12,16 @@ class WorkflowContractError(ValueError):
                         'executed': False, **details}
 
 
+def _sandbox_inputs(arguments):
+    """Only declared path fields participate in expansion, never code or data."""
+    for field in ('input_files', 'input_tables'):
+        sources = arguments.get(field)
+        if isinstance(sources, list):
+            for source in sources:
+                if isinstance(source, dict) and isinstance(source.get('path'), str):
+                    yield source
+
+
 def canonical_arguments(arguments, project_root, relative_root=None):
     from .workspace import PATH_ARGUMENTS, resolve_project_path
     result = copy.deepcopy(arguments)
@@ -26,6 +36,11 @@ def canonical_arguments(arguments, project_root, relative_root=None):
                 result[key] = str(resolve_project_path(value, project_root))
             else:
                 result[key] = str((base / path).resolve())
+    for source in _sandbox_inputs(result):
+        value = source['path']
+        if value and not Path(value).is_absolute():
+            parent = Path(project_root) if Path(value).parts[:1] == ('runs',) else base
+            source['path'] = str(parent / value)
     return result
 
 
@@ -102,6 +117,8 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
                 arguments = node.setdefault('arguments', {})
                 for key in PATH_ARGUMENTS & set(arguments):
                     arguments[key] = resolve(arguments[key], node)
+                for source in _sandbox_inputs(arguments):
+                    source['path'] = resolve(source['path'], node)
                 node['expected_outputs'] = resolve(node.get('expected_outputs', []), node)
         nodes = proposed_nodes()
         if json.dumps(result, sort_keys=True, default=str) == before:
@@ -124,6 +141,8 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
         path_values = {key: value for key, value in node.get('arguments', {}).items()
                        if key in PATH_ARGUMENTS}
         collect_placeholders(path_values)
+        for source in _sandbox_inputs(node.get('arguments', {})):
+            collect_placeholders(source['path'])
         collect_placeholders(node.get('expected_outputs', []))
     if unresolved:
         raise WorkflowContractError('workflow contains unresolved path placeholders', {

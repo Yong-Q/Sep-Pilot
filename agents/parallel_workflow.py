@@ -751,6 +751,10 @@ def resources_for(node, project_root, conversation_root):
         if args.get(field):
             prepares_inputs = tool == 'run_cdft' and field == 'input_dir' and args.get('action', 'pipeline') in {'inputs', 'pipeline'}
             add(path(args[field]), 'write' if prepares_inputs else 'read')
+    if tool in {'run_analysis_sandbox', 'plot_result_code'}:
+        from .workflow_patch import _sandbox_inputs
+        for source in _sandbox_inputs(args):
+            add(path(source['path']), 'read')
     if tool in {'read_file', 'write_file', 'inspect_path', 'grep_search'} and args.get('path'):
         add(path(args['path']), 'write' if tool == 'write_file' else 'read')
     for field in ('output_dir', 'output_csv', 'output_markdown', 'output', 'output_path', 'work_dir', 'job_work_dir'):

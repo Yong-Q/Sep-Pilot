@@ -22,7 +22,7 @@ def figure_style():
             "White canvas, uncluttered axes, short units, shared legend, bold lowercase panel letters. "
             "Align comparable axes. Show zero for linear bars. Keep missing distinct from zero. "
             "Use mathtext for chemical subscripts. Choose installed sans fonts with glyph coverage. "
-            "Prefer constrained layout. Use 500 dpi when dimensions fit, otherwise resize or split. "
+            "Use constrained layout and check exported bounds for every label. Move long formulas to captions. Use 500 dpi when dimensions fit, otherwise resize or split. "
             "Follow the sandbox output contract and the user's requested chart type."
         ),
     }

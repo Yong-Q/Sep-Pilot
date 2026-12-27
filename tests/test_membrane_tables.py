@@ -113,3 +113,27 @@ def test_complete_design_output_including_failures(tmp_path):
     assert seeds["rows"][0]["q4"] == 1.0
     assert products["row_count"] == 17
     assert failures["rows"][0]["reason"] == "assembly"
+
+
+@pytest.mark.parametrize('figure', [False, True])
+def test_archive_retention_is_reported_without_claiming_matched_conditions(tmp_path, figure):
+    payload = dict(mode='archive_screen', candidates=[dict(name='child', root='parent',
+                   q4_retention=0.91, D4_retention=1.12)], matched_diffusion_condition_claim=False)
+    packet, _ = packet_for(tmp_path, DESIGN, payload, figure=figure)
+    item, = catalogue(packet)
+    basis = item['format_hints']['retention_basis']
+    assert basis['kind'] == 'reported_archive_fields'
+    from agents.figure_visual_review import source_contract
+    observed = source_contract(packet, [item], [item['id']])
+    assert observed['sources'][0]['retention_basis'] == basis
+
+
+@pytest.mark.parametrize('paired', [True, False])
+def test_unimof_retention_needs_actual_parent_prediction(tmp_path, paired):
+    payload = unimof()
+    if not paired:
+        payload['predictions'] = payload['predictions'][1:]
+    packet, _ = packet_for(tmp_path, UNIMOF, payload, figure=True)
+    item, = catalogue(packet)
+    basis = item['format_hints']['retention_basis']
+    assert basis['paired_rows'] == ([1] if paired else [])

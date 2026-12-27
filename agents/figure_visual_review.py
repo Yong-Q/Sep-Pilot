@@ -58,6 +58,9 @@ def source_contract(packet,available,selected):
         value={'id':item['id'],'format':item['format'],'sha256':item['sha256'],
             'source_text':shown,'truncated':truncated or len(shown)!=len(text)}
         if item.get('native_structure'):value['native_structure']=item['native_structure']['summary']
+        basis = (item.get('format_hints') or {}).get('retention_basis')
+        if basis:
+            value['retention_basis'] = basis
         result.append(value)
     return {'sources':result,'tables':packet.get('tables',[]),
         'evidence_rules':{

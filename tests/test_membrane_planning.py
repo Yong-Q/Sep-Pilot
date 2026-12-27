@@ -164,3 +164,24 @@ def test_inventory_filter_cannot_change_existing_or_override_incompatible_select
     existing = plan(tmp_path, unfiltered)['seeds']
     assert set(plan(tmp_path, a, existing=[existing])) == {'a'}
     assert 'edit' not in existing['arguments']
+
+
+def test_owned_receipt_flows_into_sandbox_without_expanding_python(tmp_path):
+    source = step("screen", DESIGN, top_k=2)
+    root = tmp_path / 'runs/u/c'
+    script = "print(f'{value}')"
+    consumer = step('reduce', 'run_analysis_sandbox', ['screen'], script=script,
+        input_files=[dict(input_id='J1', format='json', path='{screen.output_dir}/' + RESULT)],
+        output_dir='{session}/summaries', declared_outputs=[dict(name='table.csv', format='csv')])
+    consumer['node']['expected_outputs'] = ['{session}/summaries/artifacts/table.csv']
+    compiled = plan(tmp_path, source, consumer)
+    args = compiled['reduce']['arguments']
+    assert args['script'] == script
+    assert args['input_files'][0]['path'] == compiled['screen']['expected_outputs'][0]
+    from agents.parallel_workflow import resources_for
+    assert {'mode': 'read', 'key': 'path:' + args['input_files'][0]['path']} in resources_for(
+        compiled['reduce'], tmp_path, root)
+    for invalid in ('{unknown.output_dir}/source.json', '../other/source.json', '/tmp/other.json'):
+        consumer['node']['arguments']['input_files'][0]['path'] = invalid
+        with pytest.raises(WorkflowContractError):
+            plan(tmp_path, source, consumer)
