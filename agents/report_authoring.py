@@ -216,7 +216,12 @@ def _open_parent(root, relative, *, create=False):
             try: next_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except FileNotFoundError:
                 if not create: raise
-                os.mkdir(name, 0o700, dir_fd=fd)
+                try:
+                    os.mkdir(name, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    # A sibling fragment may have created the shared parent.
+                    # Open it with the same directory and no-symlink checks.
+                    pass
                 next_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd); fd = next_fd
         return fd, relative.name

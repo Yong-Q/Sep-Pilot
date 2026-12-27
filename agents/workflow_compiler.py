@@ -229,8 +229,17 @@ def expand_parallel_report_nodes(changes, conversation_root, existing_steps=(), 
         # Model receipts already carry paired rows, units, thresholds and
         # checksums. Keep them together for cross-model comparison, avoiding
         # one extra author call per source and repeated JSON table projections.
-        if (source_tools & set(ADAPTERS) and source_tools <= {*ADAPTERS, "generate_result_figures"}
-                and not arguments.get("report_mode") and report_id not in existing_by_id):
+        previous = existing_by_id.get(report_id, {})
+        # Replacing a figure or changing the brief must not silently split a
+        # previously direct paired comparison into N independent reports.
+        # Preserve explicitly expanded graphs and their provenance.
+        direct = (not previous or (
+            previous.get('tool') == node['tool']
+            and not previous.get('report_role')
+            and not (previous.get('arguments') or {}).get('report_mode')
+            and not any(old.get('report_parent') == report_id for old in existing_by_id.values())))
+        if (direct and source_tools & set(ADAPTERS) and source_tools <= {*ADAPTERS, "generate_result_figures"}
+                and not arguments.get("report_mode") and not node.get("report_role")):
             expanded.append(change)
             continue
         fragment_ids = []

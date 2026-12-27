@@ -765,6 +765,13 @@ def resources_for(node, project_root, conversation_root):
     explicit_scoped = (tool in {*MEMBRANE_TOOLS, 'run_cdft', 'run_xtb_optimize', 'generate_structure', 'build_guest_forcefield',
                                 'run_gcmc_batch', 'stage_cif_subset', 'analyze_gcmc_screening', 'submit_job'}
                        and any(args.get(key) for key in ('job_work_dir', 'output_dir', 'work_dir')))
+    # Compiled fragments publish one immutable file per source. The ordinary
+    # output and explicit locks above/below still serialize overlapping paths.
+    if (tool == 'generate_scientific_report' and node.get('report_role') == 'fragment'
+            and args.get('report_mode') == 'fragment' and args.get('output_path')
+            and Path(args['output_path']).is_absolute()
+            and Path(args['output_path']).resolve().is_relative_to(Path(conversation_root).resolve())):
+        explicit_scoped = True
     if tool not in READ_ONLY and tool != 'write_file' and not explicit_scoped:
         add('path:' + str((Path(conversation_root) / KINDS.get(tool, 'ml' if tool.startswith('ml_') else tool)).resolve()), 'write')
     if tool in {'run_henry_chain', 'run_isotherm_chain'}:
