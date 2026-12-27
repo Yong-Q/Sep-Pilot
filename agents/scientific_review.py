@@ -423,14 +423,19 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
             if any(dossier.get(key) != value or full.get(key) != value for key, value in expected.items()):
                 continue
             observations=[]
-            if not dossier.get('method_facts'):
+            facts = dossier.get('method_facts') or {}
+            if (expected['tool']=='ml_train' and
+                    (node.get('node_verification') or {}).get('native_receipt')):
+                from .ml_completion import training_review_facts
+                facts = {'ml_training': training_review_facts(root.parent, node)}
+            if not facts:
                 observations=_owned_artifact_observations(node,root,remaining)
                 if not observations:continue
                 remaining-=sum(item['size'] for item in observations)
             sources.append({'path': str(path.absolute()), 'sha256': checksum,
                             'call_id': record['call_id'], **{k: expected[k] for k in ('step_id','attempt_id','job_ids')},
-                            'method_facts': dossier.get('method_facts') or {},
-                            'artifact_observations':observations,'typed_scientific_facts_available':bool(dossier.get('method_facts'))})
+                            'method_facts': facts,
+                            'artifact_observations':observations,'typed_scientific_facts_available':bool(facts)})
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return sources

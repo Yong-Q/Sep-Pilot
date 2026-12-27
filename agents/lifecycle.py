@@ -86,7 +86,7 @@ def _recursive_role_warning(event_id, event, events):
 
 
 def answered_decision(event, session):
-    """Match an authenticated answer to its own question, including late review notices."""
+    """Retire answered decisions or the exact placement choice invalidated on completion."""
     if event.get("kind") not in {"user_decision_required", "supervisor_review"}:
         return False
     payload = event.get("payload") or {}
@@ -96,6 +96,12 @@ def answered_decision(event, session):
     pending = getattr(session, "_pending_user_interaction", None) or {}
     if (pending.get("params") or {}).get("decision_id") == identifier:
         return False
+    retired = (getattr(session, "context", None) or {}).get("invalidated_user_decision") or {}
+    if (retired.get("kind") == "completed_job_placement"
+            and retired.get("decision_id") == identifier and retired.get("job_id")
+            and retired.get("job_id") == payload.get("candidate_job_id")
+            and [retired.get("step_id")] == payload.get("related_nodes")):
+        return True
     preferences = getattr(getattr(session, "memory", None), "user_preferences", {})
     decision = preferences.get("decision:" + identifier) or {}
     return (decision.get("source") == "authenticated_user" and decision.get("decision_id") == identifier
@@ -253,6 +259,12 @@ def superseded_runtime_event(event, runtime):
     """Ignore old attempt/phase notices while preserving their durable audit."""
     payload = event.get('payload') or {}
     nodes = (runtime or {}).get('nodes') or {}
+    # A completed native handoff has its own final worker_completed event.
+    # Retire the exact scheduler notice or a sibling progress event.
+    if event.get('kind') in {'job_completed', 'worker_completed'}:
+        from .ml_completion import redundant_notice
+        if redundant_notice(event, runtime):
+            return True
     if event.get("kind") == "plan_patch_proposed" and nodes:
         patch = payload.get("patch") or {}
         version = (runtime or {}).get("plan_version")

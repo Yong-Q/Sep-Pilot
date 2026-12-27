@@ -28,7 +28,7 @@ EDIT = ["C_to_N", "N_to_C", "O_to_S", "S_to_O", "add_F", "remove_F", "CF3_to_CH3
 
 def schemas():
     descriptions = {
-        DESIGN: "COF C2H4/C2H6 inverse design. Screen archived predictions with two gas ratios, parent retention and floors. Optional rebuild verifies PORMAKE identity. For new designs supply seed + edit, or select from a seed inventory via input_path + edit. list_seeds optionally uses Frank-Wolfe. New edits need subsequent scoring. Archive mode reads the configured campaign automatically. The result.candidates array includes name, root, adsorption_ratio, diffusion_ratio, q4_retention and D4_retention. Archive ratios must also meet parent floors and campaign gates. Native order minimizes capacity_loss before comparing gas ratios. For extra columns or a CSV, bind the owned result JSON to a downstream run_analysis_sandbox node.",
+        DESIGN: "COF C2H4/C2H6 inverse design. Screen archived predictions with two gas ratios, parent retention and floors. For user-specified fallback criteria on zero matches, include fallback_thresholds in the original design node. The tool evaluates the second stage only when the entire archive has zero hits, keeping both counts and the selected rows in one result. Optional rebuild verifies PORMAKE identity. For new designs supply seed + edit, or select from a seed inventory via input_path + edit. list_seeds optionally uses Frank-Wolfe. New edits need subsequent scoring. Archive mode reads the configured campaign automatically. The result.candidates array includes name, root, adsorption_ratio, diffusion_ratio, q4_retention and D4_retention. Archive ratios must also meet parent floors and campaign gates. Native order minimizes capacity_loss before comparing gas ratios. For extra columns or a CSV, bind the owned result JSON to a downstream run_analysis_sandbox node.",
         SURROGATE: "Frozen directional diffusion from one CIF, or both graph uptake and transport from a design result. Applies retention gates to new edits. Report uncertainty in pressure and force field.",
         UNIMOF: "Run the 39-feature Uni-MOF C2 checkpoint on a CIF or a design result. Equimolar C2H4/C2H6, 298 K nominal 1 bar, mol/L. Keep separate from graph-model predictions.",
     }
@@ -42,6 +42,11 @@ def schemas():
         "input_path": dict(PATH, description="Seed inventory membrane_result.json. Use with edit."),
         "seed_count": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Number of inventory seeds to edit. Requires input_path. top_k is per seed, total <=20."},
         "seed_rank": {"type": "integer", "minimum": 1, "maximum": 20, "description": "First inventory seed rank, starting at 1. Requires input_path."},
+        "fallback_thresholds": {
+            "type": "object", "properties": thresholds, "required": list(LIMITS),
+            "additionalProperties": False,
+            "description": "Optional complete second set of floors, only when explicitly requested for an empty archive screen. Same population and top_k. Retention is a fraction.",
+        },
         **thresholds,
     }
     prediction = {"input_path": dict(PATH, description="One .cif or the upstream design membrane_result.json.")}
@@ -69,6 +74,13 @@ def checkpoint_conditions(parameters):
 
 def argument_issues(tool, arguments):
     if tool == DESIGN:
+        if "fallback_thresholds" in arguments:
+            import math
+            fallback = arguments["fallback_thresholds"]
+            if (any(arguments.get(k) for k in ("list_seeds", "edit", "rebuild", "input_path", "frank_wolfe"))
+                    or not isinstance(fallback, dict) or set(fallback) != set(LIMITS)
+                    or not all(type(v) in (float, int) and 0 < v < math.inf for v in fallback.values())):
+                return ["fallback_thresholds requires an archive-only search and all three positive finite floors"]
         inventory = arguments.get("list_seeds")
         if arguments.get("seed") is not None and not str(arguments["seed"]).strip():
             return ["A nonempty exact seed name is required"]

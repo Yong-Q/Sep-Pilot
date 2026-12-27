@@ -12,6 +12,51 @@ _TOOLS = {'run_cdft': r'cDFT', 'run_md_optimize': r'(?<![a-z])MD(?![a-z])|LAMMPS
 _CONTROL = r'(?:只用|仅用|固定(?:使用|为|用)?|必须使用|使用|不超过|最多(?:使用|用)?|至多(?:使用|用)?|改为|改成|调整为|调整到|设为|设置为|用|\buse(?:\s+exactly)?\s+|\bat most\s+|\bup to\s+)'
 
 
+_NODE = r'(?:node|gpu)[a-z0-9_-]*\d(?![a-z0-9_.-])'
+_EXCLUDE = re.compile(
+    r'(?:避开|排除|跳过|不要使用|不要用|禁止使用|禁止用|不使用|别用|\bavoid\b|\bexclude\b|\bdo not use\b)'
+    r'\s*(?:节点|nodes?\s+)?\s*'
+    rf'({_NODE}(?:\s*(?:和|与|及|、|,|，|\band\b)\s*{_NODE})*)', re.I)
+_PARTITION = re.compile(
+    r'(?:只使用|只用|使用|限定|指定|固定在|提交到|提交至|调度到|运行在|\buse\s+)'
+    r'\s*(?:可用的?|空闲的?)?\s*(?:Slurm\s+)?([a-z][a-z0-9_.-]*)\s*(?:分区|\bpartition\b)', re.I)
+
+
+def placement_view(snapshot, request, step_id):
+    """Restrict one step to its authenticated choices without mutating evidence."""
+    pins = request.get('resource_pins', {}).get(step_id, {})
+    if not isinstance(pins, dict) or set(pins) - {'nodelist', 'partition', 'excluded_nodes'}:
+        raise ValueError('invalid pin keys')
+    for values in pins.values():
+        if not isinstance(values, list) or not values or any(
+                not isinstance(v, str) or not re.fullmatch('[A-Za-z0-9_.-]+', v) for v in values):
+            raise ValueError('invalid pin values')
+    if not pins or not snapshot:
+        return snapshot
+    excluded = set(pins.get('excluded_nodes', ()))
+    nodes = {}
+    for name, item in snapshot.get('nodes', {}).items():
+        if name in excluded or (pins.get('nodelist') and name not in pins['nodelist']):
+            continue
+        if pins.get('partition'):
+            parts = [part for part in item.get('partitions', []) if part in pins['partition']]
+            if not parts:
+                continue
+            item = {**item, 'partitions': parts}
+        nodes[name] = item
+    return {**snapshot, 'nodes': nodes}
+
+
+def _scoped_clauses(message):
+    def tools(text):
+        return {name for name, pattern in _TOOLS.items() if re.search(pattern, text, re.I)}
+    for sentence in re.split(r'[。；;\n]', message):
+        scope = tools(sentence)
+        # Keep the commas inside a host list together.
+        for clause in re.split(r'[，,](?!\s*' + _NODE + ')', sentence, flags=re.I):
+            yield clause, tools(clause) or (scope if len(scope) == 1 else set())
+
+
 def resource_intent(goal, nodes):
     """Return step-scoped hard controls; no model-supplied provenance accepted.
 
@@ -29,14 +74,24 @@ def resource_intent(goal, nodes):
         if not isinstance(message, str) or _is_automated_message(message):
             continue
         basis = 'authenticated_goal:' + str(index) + ':' + hashlib.sha256(message.encode()).hexdigest()
-        message_tools = {tool for tool, pattern in _TOOLS.items() if re.search(pattern, message, re.I)}
-        for clause in re.split(r'[，,。；;\n]', message):
-            if re.search(r'不要|不用|不是|不需要|禁止|不准|不应|为什么|为何|怎么|是否|[？?]|\b(?:why|should|do not|don.t)\b', clause, re.I):
+        # Inherit a tool qualifier only within the same sentence. A global
+        # placement directive should also reach ML steps when the next
+        # sentence happens to mention Zeo++ labels.
+        for clause, scope in _scoped_clauses(message):
+            targets = [n['step_id'] for n in nodes if not scope or n.get('tool') in scope]
+            if not re.search(r'为什么|为何|怎么|是否|[？?]|\b(?:why|should)\b|不要避开|不要排除|不必排除|无需避开|尽量|建议|倾向', clause, re.I):
+                for match in _EXCLUDE.finditer(clause):
+                    excluded = re.findall(_NODE, match[1], re.I)
+                    for step in targets:
+                        pin = pins.setdefault(step, {})
+                        pin['excluded_nodes'] = sorted(set(pin.get('excluded_nodes', []) + excluded))
+            if re.search(r'不要|不用|不是|不使用|不需要|禁止|不准|不应|为什么|为何|怎么|是否|[？?]|\b(?:why|should|do not|don.t)\b', clause, re.I):
                 continue
-            tools = {tool for tool, pattern in _TOOLS.items() if re.search(pattern, clause, re.I)}
-            if not tools and len(message_tools) == 1:
-                tools = message_tools
-            targets = [n['step_id'] for n in nodes if not tools or n.get('tool') in tools]
+            if not re.search(r'优先|尽量|建议|倾向|可以|可选|\bprefer\b|\bmaybe\b', clause, re.I):
+                partition = _PARTITION.search(clause)
+                if partition:
+                    for step in targets:
+                        pins.setdefault(step, {})['partition'] = [partition[1]]
             if re.search(r'(?:核数|CPU|并行数|资源).{0,12}自动|(?:自动|智能(?:化)?)调度', clause, re.I):
                 for key in list(numeric):
                     if key[0] in targets and key[1] in {'cpus','workers'}:

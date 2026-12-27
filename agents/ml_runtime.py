@@ -134,7 +134,7 @@ class MLRuntime:
             record.update(submission=copy.deepcopy(response),status='submitted'if response.get('submitted')else'uncertain')
         return response
 
-    def collect(self,attempt):
+    def collect(self,attempt,*,check_only=False):
         observed=self.snapshot();record=observed.get('jobs',{}).get(attempt)
         if not record or record.get('status')not in {'submitted','verified'}:raise ValueError('no submitted native ML attempt to inspect')
         if self.watch is None:
@@ -163,6 +163,13 @@ class MLRuntime:
         selected=result.get('facts',{}).get('selected_ids',[])
         if record['action']=='select'and(not selected or len(selected)!=len(set(selected))or not set(selected)<=set(record['candidate_ids'])):
             raise ValueError('selection introduced unclaimed or duplicated samples')
+        if check_only:
+            if record['action'] != 'train':
+                raise ValueError('Read-only completion checks apply only to training artifacts')
+            if record.get('status') == 'verified' and record.get('result') != result:
+                raise ValueError('previously verified ML receipt changed')
+            return {'status':'inspected','attempt_id':attempt,'job_id':job_id,'result':result,
+                    'result_source':fact,'scientific_acceptance':False}
         selection_version=record.get('selection_dataset')or record['dataset']
         if record['action']=='select'and request.get('candidate_spec')and record.get('status')!='verified':
             rows=result.get('facts',{}).get('candidate_rows')

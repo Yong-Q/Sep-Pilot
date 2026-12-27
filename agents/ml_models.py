@@ -140,7 +140,12 @@ def train(data,cpus,model_type='RF'):
     def mean_finite(values,sign=1):
         finite=[float(value)*sign for value in values if math.isfinite(float(value))]
         return sum(finite)/len(finite)if finite else None
+    training_mean = float(np.mean(y))
+    baseline_errors = [training_mean - data['labels'][sample]['value'] for sample in valid]
     facts={'n_train':len(ids),'train_ids':ids,'valid_ids':valid,
+        'training_mean':training_mean,
+        'baseline_valid_mae':mean_finite([abs(e) for e in baseline_errors]),
+        'baseline_valid_rmse':math.sqrt(sum(e*e for e in baseline_errors)/len(valid)) if valid else None,
         'valid_mae':sum(abs(error)for error in errors)/len(errors)if errors else None,
         'valid_rmse':math.sqrt(sum(error*error for error in errors)/len(errors))if errors else None,
         'cv_folds':folds,'cv_mae_mean':mean_finite(scores['test_mae'],-1),

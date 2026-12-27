@@ -33,7 +33,7 @@ ml_membrane_surrogate 用设计结果预测吸附与方向扩散，默认同批�
 档案字段按来源原样引用，未知同条件或母体证据的保留率只标档案报告值。Uni-MOF 仅在同批有母体预测时才能另算保留率。
 档案筛选由原生工具读取已配置数据，勿手工搜索底层分片。CSV 派生指标用下游沙盒读取 {step_id.output_dir}/membrane_result.json 的 result.candidates，声明所需列。
 区分档案分值、重建、新预测和物理验证。保留率需同模型同条件基准。零合格也是筛选结论，
-不因未达标改阈值；两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。"""
+未授权时不得放宽门槛。用户明确给出空集时另一组筛选条件时，把第二组完整比例写进初始档案节点 fallback_thresholds（字段与第一组相同），以 screening_rounds 核对每轮门槛和数量。后续只分析实际返回行，无需单独提交第二个筛选。两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。"""
 
 
 SKILLS = {
@@ -99,7 +99,7 @@ SKILLS = {
         'run_external_potential', 'Check cell, grid, guest and force field identity before reusing a potential field.'),
     'vasp-dft': _skill('VASP|电子结构|能带|电子密度|electronic structure', 'run_vasp',
         'Check the declared setup versus submission action. Preserve exchange-correlation, k-point and convergence settings.'),
-    'membrane-design': _skill('逆向设计|反向设计|Frank-Wolfe|Frank–Wolfe|inverse design|去单 F|单 F 移除|种子|linker edit|Uni-MOF|UniMOF',
+    'membrane-design': _skill('COF 档案|COF档案|膜筛选|保留率|吸附比|扩散比|archive screen|逆向设计|反向设计|Frank-Wolfe|Frank–Wolfe|inverse design|去单 F|单 F 移除|种子|linker edit|Uni-MOF|UniMOF',
         'ml_membrane_design ml_membrane_surrogate ml_unimof_predict lookup_membrane_seed',
         _MEMBRANE_GUIDANCE),
     'machine-learning': _skill('机器学习|主动学习|模型训练|训练权重|不确定性采样|active learning|machine learning|训练模型|随机森林|random forest',

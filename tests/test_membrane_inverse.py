@@ -195,8 +195,20 @@ result = run(args["config"], args["request"], out)
     archived, = screen["candidates"]
     live = site_run(dict(seed=seed, edit="CF3_to_CH3"), tmp_path / "live")
     edited, = live["candidates"]
-    assert _sha(Path(edited["cif_path"])) == archived["cif_sha256"]
-    assert edited["archived_native_review"]["pair_diffusion_gate"] is False
+    repeat = site_run(dict(seed=seed, edit="CF3_to_CH3"), tmp_path / "repeat")
+    rebuilt, = repeat["candidates"]
+    assert edited["name"] == archived["name"] == rebuilt["name"]
+    assert edited["linker_smiles"] == archived["linker_smiles"]
+    assert _sha(Path(edited["cif_path"])) == edited["cif_sha256"]
+    assert _sha(Path(rebuilt["cif_path"])) == edited["cif_sha256"]
+    assert edited["structure_id"] == rebuilt["structure_id"]
+    assert edited["structure_id"] == edited["name"] + "@" + edited["cif_sha256"]
+    if edited["cif_sha256"] == archived["cif_sha256"]:
+        assert edited["archived_native_review"]["pair_diffusion_gate"] is False
+    else:
+        # A different orientation must never inherit the archive's evidence.
+        assert "archived_native_review" not in edited
+        assert "archived_native_review" not in rebuilt
     assert edited["status"] == "unscored"
     reference, = live["seed_references"]
     assert edited["root"] == reference["name"] == seed
@@ -256,3 +268,52 @@ def test_seed_reference_is_published_and_checksummed(tmp_path):
         inverse._seed_reference(parent, tmp_path, True)
     with pytest.raises(ValueError, match="Missing"):
         inverse._seed_reference(dict(parent, cif_path=str(tmp_path / "absent.cif")), tmp_path, True)
+
+
+def test_explicit_archive_fallback_runs_only_after_empty_primary(archive, tmp_path):
+    lower = dict(min_adsorption_ratio=1.5, min_diffusion_ratio=1.4, min_retention=.8)
+    strict = dict(min_adsorption_ratio=3., min_diffusion_ratio=4., min_retention=.9)
+    out = inverse.run(archive, dict(**strict, fallback_thresholds=lower), tmp_path / 'empty')
+    assert out['fallback_used'] and out['qualified'] == 1 and out['thresholds'] == lower
+    assert out['screening_rounds'] == [
+        dict(scanned=1, qualified=0, thresholds=strict),
+        dict(scanned=1, qualified=1, thresholds=lower)]
+    out = inverse.run(archive, dict(**lower, fallback_thresholds=strict), tmp_path / 'hit')
+    assert not out['fallback_used'] and len(out['screening_rounds']) == 1
+    assert out['qualified'] == 1 and out['thresholds'] == lower
+    out = inverse.run(archive, strict, tmp_path / 'single')
+    assert 'screening_rounds' not in out and not out['candidates']
+
+
+@pytest.mark.parametrize('args', [
+    {'fallback_thresholds': {}},
+    {'fallback_thresholds': dict(inverse.DEFAULTS, min_retention=True)},
+    {'fallback_thresholds': dict(inverse.DEFAULTS, min_diffusion_ratio=float('inf'))},
+    {'fallback_thresholds': dict(inverse.DEFAULTS, output_dir='/bad')},
+    {'fallback_thresholds': inverse.DEFAULTS, 'list_seeds': True},
+    {'fallback_thresholds': inverse.DEFAULTS, 'edit': 'add_F', 'seed': 'seed'},
+    {'fallback_thresholds': inverse.DEFAULTS, 'rebuild': True},
+])
+def test_refuse_malformed_archive_conditions(args):
+    from agents.membrane import DESIGN, argument_issues
+    assert argument_issues(DESIGN, args)
+    with pytest.raises(ValueError):
+        inverse._validate(args)
+
+
+def test_archive_cannot_claim_an_unrequested_or_misreported_second_pass(archive, tmp_path):
+    import copy
+    from agents.membrane_results import _check_fallback
+
+    args = dict(min_retention=0.95, fallback_thresholds=dict(inverse.DEFAULTS))
+    result = inverse.run(archive, args, tmp_path / 'checked')
+    _check_fallback(args, result)
+    with pytest.raises(ValueError):
+        _check_fallback({}, result)
+    for key, value in [('qualified', 1), ('scanned', 2), ('thresholds', {})]:
+        altered = copy.deepcopy(result)
+        altered['screening_rounds'][0][key] = value
+        with pytest.raises(ValueError):
+            _check_fallback(args, altered)
+    with pytest.raises(ValueError):
+        _check_fallback(args, dict(result, candidates=[]))

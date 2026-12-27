@@ -92,6 +92,35 @@ def read_partition_limits():
         return result
 
 
+def _attach_node_facts(nodes, output):
+    """Associate hardware facts by Slurm NodeName, independently per row."""
+    import re
+    from .resource_policy import gpu_facts
+    incomplete = []
+    for row in output.splitlines():
+        fields = dict(re.findall(r'(\w+)=(\S*)', row))
+        node = nodes.get(fields.get('NodeName'))
+        if node is None:
+            continue
+        node['gpus'] = gpu_facts(fields)
+        # FreeMem is OS telemetry. Slurm may report N/A (e.g. on a down
+        # host), but placement depends on RealMemory and AllocMem only.
+        try:
+            total, allocated = int(fields['RealMemory']), int(fields['AllocMem'])
+            if total <= 0 or not 0 <= allocated <= total:
+                raise ValueError('inconsistent scheduler counters')
+        except (KeyError, ValueError):
+            node.pop('memory', None)
+            incomplete.append(node['name'])
+            continue
+        free = fields.get('FreeMem', '')
+        node['memory'] = {'total_mib': total, 'allocated_mib': allocated,
+            'available_for_scheduling_mib': total - allocated,
+            'reported_free_mib': int(free) if free.isdecimal() and len(free) < 20 else None,
+            'verified': True}
+    return incomplete
+
+
 def node_inventory(root, refresh=False, persist=False):
     root = Path(root)
     path = root / 'env/node_inventory.json'
@@ -117,21 +146,13 @@ def node_inventory(root, refresh=False, persist=False):
                 sources.append({'program': name, 'verified': False, 'error': str(error)})
         # Never assign a libc version merely from an old node-name table.
         try:
-            import re
             memory_probe = subprocess.run(['scontrol', 'show', 'nodes', '-o'], capture_output=True, text=True, timeout=8)
+            source = {'program': 'scontrol_nodes', 'verified': memory_probe.returncode == 0}
             if memory_probe.returncode == 0:
-                for row in memory_probe.stdout.splitlines():
-                    fields = dict(re.findall(r'(\w+)=(\S*)', row))
-                    node = nodes.get(fields.get('NodeName'))
-                    if node:
-                        from .resource_policy import gpu_facts
-                        node['gpus'] = gpu_facts(fields)
-                    if node and 'RealMemory' in fields and 'AllocMem' in fields:
-                        total, allocated = int(fields['RealMemory']), int(fields['AllocMem'])
-                        node['memory'] = {'total_mib': total, 'allocated_mib': allocated,
-                            'available_for_scheduling_mib': max(0, total-allocated),
-                            'reported_free_mib': int(fields.get('FreeMem', 0)), 'verified': True}
-            sources.append({'program':'scontrol_nodes', 'verified':memory_probe.returncode==0})
+                incomplete = _attach_node_facts(nodes, memory_probe.stdout)
+                if incomplete:
+                    source['unverified_memory_nodes'] = incomplete
+            sources.append(source)
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             sources.append({'program':'scontrol_nodes', 'verified':False, 'error':str(error)})
         for name, node in nodes.items():
@@ -171,6 +192,11 @@ def candidates(snapshot, cpus=1, min_glibc=None, memory_mb=None, for_queue=False
     return sorted(result, key=lambda node: (preferred.index(node['name']) if node['name'] in preferred else len(preferred), node['cpus']['total'], node['name']))
 
 
+def accelerator_host(snapshot, name):
+    """Rank CPU workload candidates using hardware facts, not node names."""
+    return bool(snapshot['nodes'][name].get('gpus', {}).get('total'))
+
+
 def profiled_resources(snapshot, tool, cpus=None, nodelist='', partition='', memory_mb=None,
                        arguments=None, for_queue=False, preferred_nodelist='', preferred_partition=''):
     """Select verified capacity; hard constraints precede soft preferences.
@@ -205,6 +231,11 @@ def profiled_resources(snapshot, tool, cpus=None, nodelist='', partition='', mem
         targets.extend((part, node) for node in matches)
     if not targets:
         return None
+    # Prefer general capacity for CPU jobs. Explicit node/partition constraints
+    # have already narrowed the candidates, and accelerator hosts remain a
+    # valid fallback when the site permits sharing.
+    if not profile['gpus']:
+        targets.sort(key=lambda pair: accelerator_host(snapshot, pair[1]['name']))
     from .placement_budget import memory_ceiling, validate_memory_budget
     for selected_partition, node in targets:
         requested = int(memory_mb) if memory_mb is not None else minimum

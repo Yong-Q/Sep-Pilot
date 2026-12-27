@@ -2362,6 +2362,34 @@ def _resolve_fs_path(path: str) -> str:
     return os.path.abspath(candidates[0])
 
 
+def _resolve_read_path(value: str) -> str:
+    """Resolve result references relative to the caller's conversation only for reads.
+
+    Explicit project runs paths and absolute inputs keep their anchors. Validate
+    the actual target, including links and legacy shared dataset fallbacks.
+    """
+    from .watch_context import get_context
+    from .workspace import session_root, tool_scope_issues
+    ctx = get_context()
+    user, conv = ctx.get('username'), ctx.get('conv_id')
+    if not user or not conv:
+        return _resolve_fs_path(value)
+    path = Path(value).expanduser()
+    project = get_config().project_root
+    if not path.is_absolute() and path.parts and path.parts[0] != 'runs' and '..' not in path.parts:
+        root = session_root(conv, user)
+        local = root / path
+        if local.exists() or local.is_symlink():
+            if not local.resolve().is_relative_to(root):
+                raise PermissionError('Session result path points outside the current conversation')
+            path = local
+    target = Path(_resolve_fs_path(str(path))).resolve()
+    issues = tool_scope_issues({'path':str(target)}, user, conv, project)
+    if issues:
+        raise PermissionError('; '.join(issues))
+    return str(target)
+
+
 def _is_within(path: str, root: str) -> bool:
     """True if path (resolving symlinks) is inside root, or equals root."""
     try:
@@ -2401,7 +2429,7 @@ def _write_protected_error(path: str, root: str) -> str:
 def _exec_inspect(p: Dict[str, Any]) -> Any:
     try:
         from bimem_agent.result_inspector import inspect_path
-        path = _resolve_fs_path(p["path"])
+        path = _resolve_read_path(p["path"])
         return inspect_path(path, max_entries=p.get("max_entries", 20))
     except Exception as e:
         return {"error": str(e)}
@@ -2412,7 +2440,7 @@ def _exec_inspect(p: Dict[str, Any]) -> Any:
 def _exec_read_file(p: Dict[str, Any]) -> Any:
     """Read a file — Claude Code style: offset/limit line windows, truncation."""
     try:
-        path = _resolve_fs_path(p["path"])
+        path = _resolve_read_path(p["path"])
         fp = Path(path)
         if not fp.exists():
             return {"error": f"File not found: {path}"}
@@ -2740,7 +2768,10 @@ def _exec_grep_search(p: Dict[str, Any]) -> Any:
     context = get_context()
     scoped = bool(context.get('username') and context.get('conv_id'))
     default = str(session_root(context['conv_id'], context['username'])) if scoped else '.'
-    path = _resolve_fs_path(p.get("path", default))
+    try:
+        path = _resolve_read_path(p.get("path", default))
+    except (ValueError, OSError, RuntimeError) as error:
+        return {"error": str(error)}
     include = p.get("include", "")
     max_results = int(p.get("max_results", 50))
     if not pattern:
@@ -5237,6 +5268,21 @@ def _exec_ml_append_labels(p: Dict[str, Any]) -> Any:
 
 _ML_PATH = {'type': 'string', 'minLength': 1}
 _ML_LABEL_KINDS = ['external_measurement', 'native_calculation', 'synthetic_fixture', 'user_supplied_unverified']
+_ML_SPLIT = {
+    'type': 'object',
+    'description': 'CSV only. Supply fixed sample IDs or three positive fractions summing to 1. '
+                   'Fractions use labelled rows, largest remainder and integer seed 42 by default. '
+                   'Unlabelled rows join train. Omit split for the existing deterministic split.',
+    'oneOf': [
+        {'required': ['train', 'valid', 'test'], 'additionalProperties': False,
+         'properties': {k: {'type': 'array', 'items': {'type': 'string', 'minLength': 1},
+                            'minItems': 1, 'uniqueItems': True} for k in ('train', 'valid', 'test')}},
+        {'required': ['train_fraction', 'valid_fraction', 'test_fraction'], 'additionalProperties': False,
+         'properties': {'seed': {'type': 'integer', 'default': 42},
+                        **{k: {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1}
+                           for k in ('train_fraction', 'valid_fraction', 'test_fraction')}}},
+    ],
+}
 _SCHEMAS['ml_train'] = {
     'description': 'Submit a source-bound GBR (default), RF or Ridge training job to reviewed Slurm resources. Use an explicit labelled CSV or dataset manifest; no labels are generated or fabricated. A user-supplied engineering fixture must retain synthetic_fixture provenance and is not scientific validation. Returns a submission receipt; inspect its actual terminal native result with ml_inspect_result before predicting or selecting.',
     'schema': {'type': 'object', 'properties': {
@@ -5245,7 +5291,8 @@ _SCHEMAS['ml_train'] = {
         'target': {'type': 'string', 'minLength': 1, 'default': 'uptake'},
         'features': {'type': 'array', 'minItems': 1, 'uniqueItems': True, 'items': {'type': 'string', 'minLength': 1}},
         'output_dir': dict(_ML_PATH), 'target_unit': {'type': 'string'}, 'label_source': {'type': 'string'},
-        'synthetic_fixture': {'type': 'boolean', 'default': False}, 'conditions': {'type': 'object'}, 'split': {'type': 'object'}},
+        'synthetic_fixture': {'type': 'boolean', 'default': False}, 'conditions': {'type': 'object'}, 'split': _ML_SPLIT},
+        'dependentRequired': {'split': ['data_csv']},
         'oneOf': [{'required': [name]} for name in ('data_csv', 'dataset_manifest', 'manifest_path')]}}
 _SCHEMAS['ml_predict'] = {
     'description': 'Submit prediction using the exact owned native GBR/RF/Ridge JSON model. Exactly one input mode: cif_path, cif_dir or a feature data_csv (feature_csv alias). CIF feature extraction runs inside its Slurm worker, uses trained feature names/order and reports per-CIF failures and source hashes. No host joblib loading or invented fallback values. Choose a fresh output_csv/output_dir and inspect the native job result.',

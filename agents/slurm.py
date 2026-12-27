@@ -41,6 +41,26 @@ def get_resource_config(task_type: str = "default") -> Dict[str, Any]:
     return configs.get(task_type, configs["default"])
 
 
+def _reviewed_exclusions(directives, allocation, nodelist):
+    """Combine reviewed literal exclusions with the executor's own list."""
+    from .placement_budget import _names
+    names = allocation['excluded_nodes']
+    if not isinstance(names, list) or any(not isinstance(n, str) or
+            not re.fullmatch(r'[A-Za-z0-9_.-]+', n) for n in names):
+        raise ValueError('invalid reviewed node exclusion')
+    excluded = set(names)
+    others = []
+    for directive in directives or ():
+        match = re.fullmatch(r'\s*(?:--exclude(?:=|\s+)|-x\s*)(\S+)\s*', directive)
+        if match:
+            excluded.update(_names(match[1]))
+        else:
+            others.append(directive)
+    if excluded.intersection(_names(nodelist)):
+        raise ValueError('reviewed placement conflicts with excluded nodes')
+    return [*others, '--exclude=' + ','.join(sorted(excluded))]
+
+
 def render_sbatch_script(
     job_name: str,
     command: str,
@@ -87,6 +107,8 @@ def render_sbatch_script(
         partition = allocation.get('partition', partition)
         nodelist = allocation.get('nodelist', nodelist)
         cpus_per_task = allocation.get('cpus', cpus_per_task)
+        if allocation.get('excluded_nodes'):
+            extra_directives = _reviewed_exclusions(extra_directives, allocation, nodelist)
 
     # 防止递归调用 sbatch submit.sh 导致无限提交
     if "sbatch submit.sh" in command or "sbatch ./submit.sh" in command:

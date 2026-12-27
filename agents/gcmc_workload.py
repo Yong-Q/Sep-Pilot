@@ -3,7 +3,6 @@
 No simulator, scheduler or writer is invoked. Memory quantities are labelled
 estimates, never measured RSS or a claim of scientific convergence.
 """
-import copy
 import math
 import os
 from pathlib import Path
@@ -80,14 +79,8 @@ def allocate_gcmc_workload(request,node,snapshot,proposed,*,owned_root):
     if profile.get('cpu_cap')is not None:
         constraints.append({'source':'operator','field':'cpus','kind':'max','value':profile['cpu_cap'],'basis':basis})
     try:
-        pins=request.get('resource_pins',{}).get(node['step_id'],{})
-        if not isinstance(pins,dict)or any(k not in {'nodelist','partition'}for k in pins):raise ValueError('invalid pins')
-        for values in pins.values():
-            if not isinstance(values,list)or not values or any(not isinstance(v,str)or not re.fullmatch('[A-Za-z0-9_.-]+',v)for v in values):raise ValueError('invalid pins')
-        view=copy.deepcopy(snapshot)
-        view['nodes']={k:v for k,v in view.get('nodes',{}).items()if not pins.get('nodelist')or k in pins['nodelist']}
-        if pins.get('partition'):
-            for value in view['nodes'].values():value['partitions']=[p for p in value.get('partitions',[])if p in pins['partition']]
+        from .resource_intent import placement_view
+        view=placement_view(snapshot, request, node['step_id'])
     except (TypeError,AttributeError,ValueError):return {'status':'invalid_constraints','candidates':[]}
     partition_facts=view.get('partition_facts')or{};stamp=partition_facts.get('observed_at')
     fresh=(partition_facts.get('verified')is True and partition_facts.get('source')=='scontrol_show_partition'
@@ -106,6 +99,8 @@ def allocate_gcmc_workload(request,node,snapshot,proposed,*,owned_root):
         sized['candidates']=[c for c in sized['candidates']if compatible(c)]
         if sized['candidates']or sized['status']not in{'ready','waiting_resources'}:break
     if not sized['candidates']and sized['status']=='ready':sized['status']='waiting_resources'
+    from .node_inventory import accelerator_host
+    sized['candidates'].sort(key=lambda c: (-c['cpus'], accelerator_host(view, c['nodelist'])))
     for candidate in sized['candidates']:
         candidate.update(budget_final=True,workload_tool='run_gcmc_batch',per_worker_memory_mb=per_worker,
             coordinator_memory_mb=overhead,estimate_kind=kind,memory_estimate_source=source,

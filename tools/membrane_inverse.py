@@ -141,6 +141,74 @@ def screen_fresh(design_result: dict, rows: list, thresholds: dict, *, seed_rows
                 scanned=len(rows), unscorable=unscorable, physical_validation=False)
 
 
+# Two attachment points leave axial rotation unconstrained. A full SVD fit
+# selects an arbitrary twist from roundoff and can change the packing.
+_ASSEMBLY_PROFILE = {
+    "orientation": "two_port_shortest_arc_v1",
+    "rng_seed": 42,
+    "physical_validation": False,
+}
+
+
+def _two_port_orientation(target, source):
+    """Align the ordered source axis to target by a proper shortest rotation.
+
+    PORMAKE passes centred, normalised local axes and expects a row-vector
+    rotation. Its subsequent clash screen and axial repair still run.
+    """
+    import numpy as np
+
+    def unit(points):
+        delta = points[1] - points[0]
+        length = np.linalg.norm(delta)
+        if not math.isfinite(length) or length <= 1e-12:
+            raise ValueError("Two finite, distinct connection points required")
+        return delta / length
+
+    a, b = unit(source), unit(target)
+    cross = np.cross(a, b)
+    sine = np.linalg.norm(cross)
+    cosine = float(np.clip(a @ b, -1, 1))
+    if sine <= 1e-12:
+        rotation = np.eye(3)
+        if cosine < 0:
+            # For opposite axes fix the 180-degree rotation by the least
+            # aligned basis vector. Tie-break only the choice of basis.
+            basis = np.eye(3)[np.argmin(np.round(abs(a), 11))]
+            normal = np.cross(a, basis)
+            normal /= np.linalg.norm(normal)
+            rotation = 2 * np.outer(normal, normal) - rotation
+    else:
+        x, y, z = cross / sine
+        skew = np.array([[0., -z, y], [z, 0., -x], [-y, x, 0.]])
+        rotation = (np.eye(3) + sine * skew + (1 - cosine) * (skew @ skew)).T
+    return rotation, np.linalg.norm(target - source @ rotation) / math.sqrt(2)
+
+
+def _assembly_worker(binding_path):
+    """Run only in the disposable assembly process, never in the API."""
+    import random
+    import numpy as np
+
+    random.seed(_ASSEMBLY_PROFILE["rng_seed"])
+    np.random.seed(_ASSEMBLY_PROFILE["rng_seed"])
+    import pormake.locator as locator
+    from inverse_design.dreaming_pipeline.computed_proposals import _build_worker
+
+    native = locator.find_best_orientation
+
+    def orient(p, q):
+        if p.shape == q.shape == (2, 3):
+            return _two_port_orientation(p, q)
+        return native(p, q)
+
+    locator.find_best_orientation = orient
+    try:
+        _build_worker(binding_path)
+    finally:
+        locator.find_best_orientation = native
+
+
 def _build(project, folder, binding):
     runtime = folder / "runtime"
     runtime.mkdir()
@@ -148,13 +216,21 @@ def _build(project, folder, binding):
     binding.update(runtime=str(runtime), result=str(result),
                    candidates=str(folder / "candidates"))
     path = folder / "binding.json"
-    _save(path, binding)
+    profile = dict(_ASSEMBLY_PROFILE)
     env = dict(os.environ, PYTHONPATH=str(project), OMP_NUM_THREADS="1",
-               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
+               PYTHONHASHSEED=str(profile["rng_seed"]))
+    # Keep the same reduction kernels on the site's heterogeneous x86 CPUs.
+    # All numerical environment controls are scoped to the isolated worker.
+    if os.uname().machine == "x86_64":
+        env.update(OPENBLAS_CORETYPE="Nehalem", MKL_CBWR="COMPATIBLE",
+                   NPY_DISABLE_CPU_FEATURES="AVX2,FMA3,AVX512F,AVX512_SKX")
+        profile["openblas_coretype"] = env["OPENBLAS_CORETYPE"]
+    binding["assembly_profile"] = profile
+    _save(path, binding)
     with (folder / "assembly.log").open("x") as log:
-        subprocess.run([sys.executable, "-B", "-m",
-                        "inverse_design.dreaming_pipeline.computed_proposals",
-                        "_build_worker", "--binding", str(path)],
+        subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
+                        "--assemble", str(path)],
                        env=env, cwd=runtime, stdout=log, stderr=subprocess.STDOUT,
                        timeout=600, check=True)
     receipt = json.loads(result.read_text())
@@ -347,6 +423,8 @@ def _edit(project, folder, campaign, request, count):
                                            source_pins=local_pins))
     candidates = [dict(name=r["name"], root=parent["name"], operator=edit,
                        cif_path=r["cif_path"], cif_sha256=r["cif_sha256"],
+                       assembly_profile=dict(_ASSEMBLY_PROFILE),
+                       structure_id=r["name"] + "@" + r["cif_sha256"],
                        construction_path=str(folder / "construction.json"),
                        linker_smiles=r["canonical_linker_smiles"], status="unscored")
                   for r in receipt["records"]]
@@ -454,6 +532,13 @@ def _validate(request):
     for key in ("seed", "edit"):
         if key in request and (not isinstance(request[key], str) or not request[key].strip()):
             raise ValueError(f"{key} must be a nonempty string")
+    if "fallback_thresholds" in request:
+        alt = request["fallback_thresholds"]
+        if (not isinstance(alt, dict) or set(alt) != set(DEFAULTS)
+                or any(type(v) not in (int, float) for v in alt.values())
+                or any(request.get(k) for k in ("edit", "list_seeds", "rebuild", "seeds", "input_path", "frank_wolfe"))):
+            raise ValueError("A fallback requires three explicit thresholds and an archive-only screen")
+        _limits(alt)
     inventory = request.get("list_seeds", False)
     if type(inventory) is not bool or (inventory and (seed or request.get("rebuild")
                                                     or DEFAULTS.keys() & request.keys())):
@@ -494,6 +579,9 @@ def run(config: dict, request: dict, output_dir: Path) -> dict:
                    seed_selection="archived", archived_fw_sha256=prepared["actual_FW_sha256"])
     seeds = []
     matches = []
+    # Hold only the already checked, in-memory snapshot until every shard was
+    # evaluated. Reopening files here would allow the two rounds to diverge.
+    fallback_inputs = []
     properties_sha256 = {}
     scanned = 0
     found = False
@@ -535,6 +623,8 @@ def run(config: dict, request: dict, output_dir: Path) -> dict:
             return dict(summary, mode="linker_edit", **result)
         scanned += sum(r["round"] != "0" and (not seed or seed == r["root"]) for r in rows)
         matches.extend(_screen(rows, campaign["common_gate"], thresholds, seed))
+        if "fallback_thresholds" in request and not matches:
+            fallback_inputs.append((rows, campaign["common_gate"]))
     if batch:
         if set(batch) != assignments.keys():
             raise ValueError("No matching archived seed for one or more batch members")
@@ -552,6 +642,14 @@ def run(config: dict, request: dict, output_dir: Path) -> dict:
         return dict(summary, mode="seed_inventory", seeds=seeds, candidates=[])
     if not found:
         raise ValueError("No matching archived seed. Use list_seeds to obtain a valid name.")
+    if "fallback_thresholds" in request:
+        rounds = [dict(thresholds=thresholds, scanned=scanned, qualified=len(matches))]
+        if not matches:
+            thresholds = _limits(request["fallback_thresholds"])
+            for rows, gate in fallback_inputs:
+                matches.extend(_screen(rows, gate, thresholds, seed))
+            rounds.append(dict(thresholds=thresholds, scanned=scanned, qualified=len(matches)))
+        summary.update(screening_rounds=rounds, fallback_used=len(rounds) == 2)
     matches.sort(key=_rank)
     selected = matches[:count]
     _attach_native_review(archive, selected)
@@ -560,3 +658,8 @@ def run(config: dict, request: dict, output_dir: Path) -> dict:
     return dict(summary, mode="archive_rebuild" if rebuild else "archive_screen",
                 properties_sha256=properties_sha256, thresholds=thresholds, scanned=scanned,
                 qualified=len(matches), candidates=selected)
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--assemble":
+        raise SystemExit("Expected --assemble and an isolated build binding")
+    _assembly_worker(Path(sys.argv[2]))

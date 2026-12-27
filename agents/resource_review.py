@@ -5,6 +5,8 @@ import subprocess
 import time
 import uuid
 
+from .resource_intent import placement_view
+
 
 def _operator_workload_profile(session, node):
     """Bind a private conservative estimate to owned scope, binary and inputs.
@@ -73,14 +75,7 @@ def _workload_allocation(session, request, node, snapshot, proposed):
     # Only the authenticated server/operator may supply hard placement pins.
     # Declared plan/model placement remains a preference among eligible choices.
     try:
-        all_pins = request.get('resource_pins', {})
-        pins = all_pins.get(node['step_id'], {})
-        if not isinstance(pins, dict) or any(key not in {'nodelist', 'partition'} for key in pins):
-            raise ValueError('invalid pin keys')
-        for values in pins.values():
-            if (not isinstance(values, list) or not values or any(
-                    not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_.-]+', value) for value in values)):
-                raise ValueError('invalid pin values')
+        snapshot = placement_view(snapshot, request, node['step_id'])
     except (AttributeError, TypeError, ValueError):
         return {'status': 'invalid_constraints', 'candidates': []}
     # This envelope is loaded from the actual native resource_health evidence,
@@ -106,15 +101,13 @@ def _workload_allocation(session, request, node, snapshot, proposed):
         sized = size_workload_budget(facts, snapshot or {}, suggested_resources=suggestion,
             constraints=constraints, memory_evidence=bound['memory_evidence'],
             overhead_mb=bound['overhead_mb'], for_queue=for_queue)
-        sized['candidates'] = [candidate for candidate in sized['candidates']
-            if (not pins.get('nodelist') or candidate['nodelist'] in pins['nodelist'])
-            and (not pins.get('partition') or candidate['partition'] in pins['partition'])
-            and time_compatible(candidate)]
+        sized['candidates'] = [candidate for candidate in sized['candidates'] if time_compatible(candidate)]
         if sized['candidates'] or sized['status'] not in {'ready', 'waiting_resources'}:
             break
     # Prefer useful concurrency; model placement is a tie-breaker, not a cap.
+    from .node_inventory import accelerator_host
     sized['candidates'].sort(key=lambda candidate: (
-        -candidate['cpus'],
+        -candidate['cpus'], accelerator_host(snapshot, candidate['nodelist']),
         candidate['nodelist'] not in names(arguments.get('nodelist') or proposed.get('nodelist')),
         candidate['partition'] not in names(arguments.get('partition') or proposed.get('partition')),
         candidate['nodelist'], candidate['partition']))
@@ -129,7 +122,6 @@ def _workload_allocation(session, request, node, snapshot, proposed):
 
 def _generic_resource_allocation(request, node, snapshot, proposed):
     """Apply trusted numeric/pin controls to existing generic resource sizing."""
-    import copy
     from .node_inventory import profiled_resources
     from .resource_policy import native_requirements, tool_profile
     if not snapshot: return None
@@ -148,16 +140,7 @@ def _generic_resource_allocation(request, node, snapshot, proposed):
                 if kind == 'exact' and before not in (None, value): return None
                 hard[field][kind] = min(before, value) if kind == 'max' and before else value
         if any(c['exact'] and c['max'] and c['exact'] > c['max'] for c in hard.values()): return None
-        pins = request.get('resource_pins', {}).get(node['step_id'], {})
-        if not isinstance(pins, dict) or any(key not in {'nodelist', 'partition'} for key in pins): return None
-        for values in pins.values():
-            if not isinstance(values, list) or not values or any(not isinstance(v, str) or not re.fullmatch('[A-Za-z0-9_.-]+', v) for v in values): return None
-        view = copy.deepcopy(snapshot)
-        view['nodes'] = {name: item for name, item in view.get('nodes', {}).items()
-                         if not pins.get('nodelist') or name in pins['nodelist']}
-        if pins.get('partition'):
-            for item in view['nodes'].values():
-                item['partitions'] = [part for part in item.get('partitions', []) if part in pins['partition']]
+        view = placement_view(snapshot, request, node['step_id'])
         declared = node['arguments']
         profile = tool_profile(view, node['tool'], declared)
         default = profile.get('default_cpus') or native_requirements(node['tool'], declared)['default_cpus']
@@ -277,6 +260,11 @@ def allocate_reviewed_resources(session, request, receipt):
                             workload_budget_status='needs_prepared_inputs')
         allocations[node['step_id']] = {**selected, 'resource_review_id': receipt['resource_review_id'],
             'estimate_basis': receipt.get('reason'), 'evidence_call_ids': receipt.get('evidence_call_ids', [])}
+    # Carry the exact reviewed exclusions into the native Slurm header too.
+    for step_id, allocation in allocations.items():
+        excluded = request.get('resource_pins', {}).get(step_id, {}).get('excluded_nodes')
+        if excluded and allocation.get('budget_final') is True:
+            allocation['excluded_nodes'] = sorted(set(excluded))
     return {**receipt, 'status': 'ready', 'resource_allocations': allocations,
             'reason': '资源智能体已核验节点；缺省内存按配置的可用内存策略分配，已有显式申请保持不变。'}
 

@@ -2,7 +2,7 @@
 
 No backend model fitting or arbitrary object/joblib deserialization is allowed.
 """
-import csv,io,json,random
+import csv,io,json,math,random
 from pathlib import Path
 from .ml_runtime import MLRuntime
 from .ml_dataset import read_owned,table,digest,read_version,immutable_bytes,owner
@@ -14,6 +14,47 @@ from .state_io import json_transaction
 def _new_csv(root,path,headers,rows):
     stream=io.StringIO();w=csv.writer(stream,lineterminator='\n');w.writerow(headers);w.writerows(rows)
     return immutable_bytes(root,path,stream.getvalue().encode(),reuse_identical=True)
+
+
+def _csv_split(samples, request=None):
+    """Resolve a CSV split before freezing. Only labelled rows enter holdouts."""
+    revealed = [s[0] for s in samples if s[3] is not None]
+    if len(revealed) < 8:
+        raise ValueError('at least eight source-labelled CSV rows are required')
+    if request is None:
+        # Preserve historical membership and ordering, including small datasets.
+        n_test = n_valid = max(2, len(revealed) // 5)
+        seed = 42
+    else:
+        if not isinstance(request, dict):
+            raise ValueError('split must be an object')
+        if set(request) == {'train', 'valid', 'test'}:
+            return request  # freeze_dataset checks overlap, types and coverage.
+        fields = ('train_fraction', 'valid_fraction', 'test_fraction')
+        if set(request) - {'seed'} != set(fields):
+            raise ValueError('split requires train/valid/test ID lists or train_fraction, '
+                             'valid_fraction and test_fraction with optional seed')
+        seed = request.get('seed', 42)
+        if type(seed) is not int:
+            raise ValueError('split seed must be an integer')
+        fractions = [request[k] for k in fields]
+        if not all(type(x) in (int, float) and 0 < x < 1 for x in fractions):
+            raise ValueError('split fractions must be finite numbers strictly between 0 and 1')
+        if not math.isclose(sum(fractions), 1.0, rel_tol=0, abs_tol=1e-9):
+            raise ValueError('split fractions must sum to 1')
+        # Largest remainder, with train/valid/test as the tie order.
+        quotas = [len(revealed) * x for x in fractions]
+        counts = [int(x) for x in quotas]
+        order = sorted(range(3), key=lambda i: counts[i] - quotas[i])
+        for i in order[:len(revealed)-sum(counts)]:
+            counts[i] += 1
+        n_train, n_valid, n_test = counts
+        if n_train < 4 or min(n_valid, n_test) < 1:
+            raise ValueError('split requires at least four labelled training rows and '
+                             'one labelled row each for validation and test')
+    random.Random(seed).shuffle(revealed)
+    return {'test': revealed[:n_test], 'valid': revealed[n_test:n_test+n_valid],
+            'train': revealed[n_test+n_valid:] + [s[0] for s in samples if s[3] is None]}
 
 
 def _legacy_dataset(root,p,config):
@@ -41,17 +82,15 @@ def _legacy_dataset(root,p,config):
         identity=row.get('structure_sha256')or digest({'source_sha256':fact['sha256'],'sample_id':sample})
         if identity in structures:raise ValueError('duplicate structure identity requires an explicit replicate policy')
         samples.append((sample,identity,x,y,index+2));ids.add(sample);structures.add(identity)
-    revealed=[s[0]for s in samples if s[3]is not None]
-    if len(revealed)<8:raise ValueError('at least eight source-labelled CSV rows are required')
-    random.Random(42).shuffle(revealed);hold=max(2,len(revealed)//5)
-    split=p.get('split')or{'test':revealed[:hold],'valid':revealed[hold:2*hold],
-        'train':revealed[2*hold:]+[s[0]for s in samples if s[3]is None]}
+    split = _csv_split(samples, p.get('split'))
     kind='synthetic_fixture'if p.get('synthetic_fixture')is True else'user_supplied_unverified'
     schema={'features':features,'target':target,'unit':p.get('target_unit')or'unspecified',
         'conditions':p.get('conditions')or{'scope':'user-supplied CSV; experimental method unverified'},'split':split,
         'label_source_kind':kind,'source_declaration':{'original_csv':fact,
             'label_source':p.get('label_source')or'not supplied; input label provenance is unverified',
             'source_rows':{s[0]:s[4]for s in samples},'descriptor_provenance':'explicit CSV columns; scientific suitability unverified'}}
+    if isinstance(p.get('split'), dict) and 'train_fraction' in p['split']:
+        schema['source_declaration']['split_request'] = {'seed': 42, **p['split']}
     directory=root/'ml_inputs'/digest({'source':fact['sha256'],'schema':schema})
     feature=directory/'features.csv';label=directory/'labels.csv'
     _new_csv(root,feature,['sample_id','structure_sha256',*features],[[sid,identity,*[''if v is None else v for v in x]]for sid,identity,x,y,index in samples])
@@ -96,6 +135,8 @@ def _inspect(rt,attempt):
 
 
 def _initialize(rt,p,config):
+    if 'split' in p and (not isinstance(p['split'], dict) or not p.get('data_csv') or p.get('dataset_manifest')):
+        raise ValueError('split must be an object supplied with data_csv only. Manifests declare schema.split.')
     requested=p.get('dataset_manifest')or p.get('data_csv')
     if not requested and not rt.snapshot():raise ValueError('source CSV labels or dataset manifest required')
     staged=fact=None
@@ -107,6 +148,8 @@ def _initialize(rt,p,config):
         same=fact is None or all(fact[k]==original[k]for k in('path','sha256','size'))
         contract=all(key not in p or p[key]==actual for key,actual in(
             ('target',data['target']),('features',data['features']),('target_unit',data['unit']),('conditions',data['conditions'])))
+        if 'split' in p:
+            contract = contract and p['split'] == data['split']
         if same and contract:return
         if 'initial_source'not in snapshot:raise ValueError('requested ML contract differs from the immutable dataset head')
     if fact is None:raise ValueError('source-bound ML data are missing')

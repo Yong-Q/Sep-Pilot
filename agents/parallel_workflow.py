@@ -3651,7 +3651,7 @@ class ParallelWorkflow:
                 'accepted_completed_job_id': completed_job_id, 'no_resubmission': True,
                 'next_action': 'dependency readiness queue may continue'}
 
-    def finish_node(self,step_id,evidence_call_ids,conclusion,*,control_valid=None,review_valid=None,review_evidence=None):
+    def finish_node(self,step_id,evidence_call_ids,conclusion,*,control_valid=None,review_valid=None,review_evidence=None,native_receipt=None):
         caller_control_valid=control_valid
         def caller_current():
             return caller_control_valid is None or (callable(caller_control_valid) and caller_control_valid() is True)
@@ -3665,6 +3665,9 @@ class ParallelWorkflow:
             return {'ok': True, 'step_id': step_id, 'phase': 'finish', 'already_finished': True,
                     'verification': copy.deepcopy(node['node_verification']),
                     'next_action': 'Use the stored verification receipt; no new validation or dispatch was performed.'}
+        if native_receipt is not None and (review_valid is None or
+                node['contract']['tool'] not in {*MEMBRANE_TOOLS, 'ml_train'}):
+            raise ValueError('Native receipt requires a current attempt verifier')
         if node['status']!='prefinish':raise ValueError('finish requires an execution-ended node awaiting verification')
         if node.get('restoration', {}).get('kind') in {'archived_verified_report_fragment', 'current_returned_evidence'}:
             _verify_local_restoration(self.snapshot(), step_id, self.root, self.main.goal_contract.to_dict())
@@ -3738,6 +3741,13 @@ class ParallelWorkflow:
             linked_output_evidence |= any(target in str(value) for target in targets for value in call.get('params',{}).values())
             if call['tool']=='run_cdft' and call['params'].get('action')!='collect':raise ValueError('submission is not result validation')
             if call['tool']=='run_bash' and failure_reason(call.get('result')):raise ValueError('shell verification failed')
+        ml_training = node['contract']['tool'] == 'ml_train' and native_receipt is not None
+        if ml_training:
+            finish_actor = self.main
+            control_goal = copy.deepcopy(self.main.goal_contract.to_dict())
+            control_uid = getattr(self.main, '_api_turn_id', None)
+            control_state = self.snapshot()
+            control_pause_revision = control_state.get('user_pause_revision', 0)
         membrane_facts = None
         if node['contract']['tool'] in MEMBRANE_TOOLS:
             from .membrane_results import verify
@@ -3871,8 +3881,12 @@ class ParallelWorkflow:
         verification={'evidence_call_ids':validation_call_ids,'conclusion':conclusion,
                       'verified_at':time.time(),'owner':node['contract']['agent']}
         if review_evidence is not None:verification['scientific_owner_review']=copy.deepcopy(review_evidence)
-        if cdft_completion or gcmc_native is not None or membrane_facts is not None:
+        if native_receipt is not None:
+            verification['native_receipt'] = native_receipt
+        if ml_training or cdft_completion or gcmc_native is not None or membrane_facts is not None:
             completion_status = cdft_completion["completion_status"] if cdft_completion else "native_gcmc_contract_verified"
+            if ml_training:
+                completion_status = 'native_ml_training_verified'
             if membrane_facts is not None:
                 completion_status = "membrane_receipt_verified"
                 verification.update(membrane_result_sha256=membrane_facts["sources"][1]["sha256"],
@@ -3958,7 +3972,9 @@ class ParallelWorkflow:
                     next_state, resume_error = 'blocked', self.snapshot().get('pause_reason', 'other unresolved nodes remain')
             except Exception as error:
                 next_state, resume_error = 'blocked', str(error)
-        self.tick()  # finish is the readiness trigger, not a demand for a new chat turn
+        # Automatic native completion is already running in the readiness sweep.
+        if native_receipt is None:
+            self.tick()
         return {'ok':True,'step_id':step_id,'phase':self.snapshot()['nodes'][step_id].get('phase'),
                 'next_step_state': next_state, 'resume_error': resume_error,
                 'next_action':'dependency readiness queue triggered' if next_state == 'triggered' else 'preserve pause or reconcile before dispatch'}
@@ -5557,6 +5573,10 @@ class ParallelWorkflow:
                 'machine_output_check':valid,'path_manifest':manifest,'verification_owner':current['contract']['agent'],
                 'validation_dossier': validation_dossier})
             self._step(step_id,status='prefinish',done=False,path_manifest=manifest)
+            if current['contract']['tool'] in {*MEMBRANE_TOOLS, 'ml_train'}:
+                from .ml_completion import finish_current
+                if finish_current(self, self.snapshot(), step_id):
+                    return
             self._emit('worker_prefinish',{'step_id':step_id,'contract':current['contract'],'result_ref':current.get('result_ref'),
                 'job_ids':current.get('job_ids',[]),'machine_output_check':valid,'verification_owner':current['contract']['agent'],
                 'validation_dossier': validation_dossier,
@@ -5845,7 +5865,16 @@ class ParallelWorkflow:
                 if retried:
                     state = self.snapshot()
             from .result_validation import VALIDATION_SCHEMA_VERSION
+            from .ml_completion import TOOLS as ML_TOOLS, finish_current, retire_queue_question
+            if not paused:
+                retire_queue_question(self.main, state)
             for step_id, node in state['nodes'].items():
+                # Crash recovery and pre-upgrade receipts follow the same path
+                # as a newly observed success. No dispatch or new model turn.
+                if (not paused and node.get('status') == 'prefinish'
+                        and node.get('contract', {}).get('tool') in ML_TOOLS
+                        and finish_current(self, state, step_id)):
+                    continue
                 dossier_state = node.get('validation_dossier') or {}
                 pending = self.main._pending_user_interaction or {}
                 params = pending.get('params') or {}
