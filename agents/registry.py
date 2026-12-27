@@ -3249,7 +3249,7 @@ _SCHEMAS = {
         },
     },
     "run_gcmc_isotherm": {
-        "description": "Run GCMC adsorption isotherm for a gas in a MOF using RASPA in LOCAL mode: every run copies the force field (force_field.def / pseudo_atoms.def / force_field_mixing_rules.def), the molecule .def and the CIF into the job working folder so RASPA resolves them from ./ (local first). The project-local mirror lives in forcefields/raspa/ — the external RASPA2 share is never modified. If a force field is missing an atom type, fix a COPY inside the job folder, not the mirror.",
+        "description": "Run GCMC adsorption isotherm for a gas in a MOF. Native receipt verification covers each pressure point. Leave expected_outputs empty for native results and avoid recursive path patterns. RASPA in LOCAL mode: every run copies the force field (force_field.def / pseudo_atoms.def / force_field_mixing_rules.def), the molecule .def and the CIF into the job working folder so RASPA resolves them from ./ (local first). The project-local mirror lives in forcefields/raspa/ — the external RASPA2 share is never modified. If a force field is missing an atom type, fix a COPY inside the job folder, not the mirror.",
         "schema": {
             "type": "object",
             "properties": {
@@ -3303,7 +3303,7 @@ _SCHEMAS = {
         },
     },
     "run_pore_analysis": {
-        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），用 check_job 查状态、用 inspect_run 读CSV。批量CIF时仍是单job（内部xargs并行）。",
+        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。-res 同时返回 LCD (Di) 和 PLD (Df)，按各材料所需指标选列。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），用 check_job 查状态、用 inspect_run 读CSV。批量CIF时仍是单job（内部xargs并行）。",
         "schema": {
             "type": "object",
             "properties": {

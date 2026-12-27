@@ -78,7 +78,7 @@ SKILLS = {
         'run_cdft analyze_cdft_screening prepare_cdft_partial_recovery',
         'Classical fluid density is distinct from electronic DFT. Preserve the pressure or density basis. Keep converged rows and flag failures. Only retry unresolved materials under the approved method.'),
     'pore-analysis': _skill('Zeo++|zeopp|PLD|LCD|比表面积|孔径|孔隙率|孔体积|空隙率|pore volume|void fraction|pore size',
-        'run_pore_analysis inspect_runtime', 'Check configured Zeo++ first. Keep PLD and LCD distinct from the chosen probe radius, and report sampling settings and units.'),
+        'run_pore_analysis inspect_runtime', 'Zeo++ -res returns LCD (Di) and PLD (Df) together in one run per CIF. Select requested columns per material for delivery. Keep the probe radius separate and report sampling settings and units. Check the configured executable before submission.'),
     'material-props': _skill('结构特征|元素组成|特征提取|material features|extract features|元素比例',
         'extract_features build_mof_database', 'Select a single CIF or a batch. Verify feature names, units and missing structures before joining labels.'),
     'interaction': _skill('结合能|吸附能|binding energy|interaction energy',
