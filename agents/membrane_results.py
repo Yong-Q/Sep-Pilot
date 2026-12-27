@@ -134,6 +134,30 @@ def owner_payload(root, node):
     return dict(owner=owner(root), tool=node["contract"]["tool"], attempt_id=node["attempt_id"])
 
 
+def reviewed_batch(root, node, facts):
+    """Supply the full returned batch to the reviewer without changing the sealed dossier."""
+    from .membrane_tables import _values, sealed_result
+    path, expected = sealed_result(root, node)
+    raw, current = read_owned(root, Path(path), limit=1024 * 1024)
+    if current["sha256"] != expected or current not in facts["sources"]:
+        raise ValueError("Membrane result changed after publication")
+    payload = json.loads(raw)
+    result = payload["result"]
+    if (payload["owner"] != owner(root) or payload["attempt_id"] != node["attempt_id"]
+            or payload["tool"] != node["contract"]["tool"] or payload["physical_validation"] is not False
+            or payload["job_id"] != str(node["job_ids"][0]) or facts["tool"] != payload["tool"]):
+        raise ValueError("Membrane result owner or attempt mismatch")
+    fields = {DESIGN: "candidates", UNIMOF: "predictions", SURROGATE: "rows"}
+    key = "seeds" if result.get("mode") == "seed_inventory" else fields[payload["tool"]]
+    rows = result.get(key, [])
+    if len(rows) != facts["count"] or len(rows) > 30 or rows[:3] != facts["sample"]:
+        raise ValueError("Inconsistent result count or sample")
+    values = [_values(row) for row in rows]
+    if len(json.dumps(values, ensure_ascii=False)) > 24000:
+        return None
+    return dict(**current, scope="returned_batch_only", field=key, rows=values)
+
+
 def delivery_view(state, goal, root):
     """A bounded final-answer view for completed design and prediction graphs."""
     if (not root or state.get("status") != "completed" or state.get("user_paused")
@@ -143,7 +167,7 @@ def delivery_view(state, goal, root):
     nodes = state.get("nodes", {})
     if not 1 <= len(nodes) <= 16:
         return None
-    allowed = {*ADAPTERS, "generate_scientific_report", "generate_result_figures"}
+    allowed = {*ADAPTERS, "generate_scientific_report", "generate_result_figures", "run_analysis_sandbox"}
     if any(node.get("status") != "succeeded" or node["contract"].get("tool") not in allowed
            for node in nodes.values()):
         return None
@@ -176,6 +200,18 @@ def delivery_view(state, goal, root):
                     for key in ("cif_path", "construction_path", "adsorption_evidence", "source_cif"):
                         row.pop(key, None)
             record.update(result=result, result_file=str(path))
+        elif contract["tool"] == "run_analysis_sandbox":
+            # Limit the direct answer path to fully visible text artifacts derived
+            # from verified native results. Otherwise leave the normal tool loop intact.
+            deps = contract.get("depends_on", [])
+            artifacts = source.get("artifact_observations", [])
+            if (not deps or not artifacts or any("untrusted_data" not in a for a in artifacts)
+                    or any(not sources.get(d) or nodes[d]["contract"]["tool"] not in ADAPTERS for d in deps)):
+                return None
+            inputs = {str(Path(sources[d]["method_facts"]["membrane_native"]["root"]) / RESULT) for d in deps}
+            if inputs != {item["path"] for item in source.get("input_sources", [])}:
+                return None
+            record.update(artifacts=artifacts, source_steps=deps, scientific_acceptance=False)
         else:
             record["artifacts"] = [item["path"] for item in source["artifact_observations"]]
         records.append(record)

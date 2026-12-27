@@ -307,3 +307,29 @@ def test_installed_membrane_code_uses_release_not_state_directory(tmp_path, monk
     assert result["ok"]
     assert all(Path(row["path"]).parent.parent == Path(membrane.__file__).resolve().parents[1]
                for row in result["implementation_files"])
+
+
+def test_review_reopens_full_sealed_returned_batch_without_expanding_scope(tmp_path):
+    from agents.membrane_results import reviewed_batch
+    root = tmp_path / "runs/u/c"
+    work = root / "design"
+    work.mkdir(parents=True)
+    rows = [dict(name=f"r{i}", q4_retention=i/10, cif_path="/omit") for i in range(12)]
+    source = work / RESULT
+    source.write_text(json.dumps(dict(owner=dict(username="u", conv_id="c"), attempt_id="a",
+        job_id="123", tool=DESIGN, physical_validation=False,
+        result=dict(mode="archive_screen", qualified=90, candidates=rows))))
+    facts = dict(tool=DESIGN, root=str(work), count=12, sample=rows[:3],
+                 sources=[dict(path=str(source), size=source.stat().st_size,
+                               sha256=hashlib.sha256(source.read_bytes()).hexdigest())])
+    node = dict(attempt_id="a", contract=dict(tool=DESIGN), job_ids=["123"],
+                validation_dossier=dict(method_facts=dict(membrane_native=facts)))
+    packet = reviewed_batch(root, node, facts)
+    assert packet["scope"] == "returned_batch_only" and len(packet["rows"]) == 12
+    assert packet["rows"][9] == dict(name="r9", q4_retention=0.9)
+    assert len(facts["sample"]) == 3
+    with pytest.raises(ValueError):
+        reviewed_batch(root, dict(node, attempt_id="b"), facts)
+    source.write_text(source.read_text().replace("r9", "changed"))
+    with pytest.raises(ValueError):
+        reviewed_batch(root, node, facts)

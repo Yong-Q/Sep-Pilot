@@ -45,7 +45,7 @@ The planner selects up to four short guides for the current question. The read-o
 
 For example, ask “Which tools would you use for pore geometry, equilibrium adsorption and transport barriers? Check the workflow without submitting jobs.” For a calculation, specify the materials, scientific conditions and deliverables. The agent can use separate branches for independent analyses and carry forward verified results after an edit.
 
-When a native function cannot handle an analysis, the agent can look up an earlier successful sandbox script in the same conversation by output format. Discovery checks the original execution, script, inputs and outputs. The agent must review the reference, bind current inputs and use a fresh output directory. [Skill selection and reuse](docs/project-skills.md) describes the limits and diagnostics.
+When a native tool lacks a transformation, the agent can write and correct a Python script in the sandbox. After a verified delivery, eligible offline scripts become discoverable in new conversations under the same account and model connection. The planner sees brief method hints and can inspect a specific script by its digest. Each new workflow must bind its own inputs, parameters and output directory. [Skill selection and reuse](docs/project-skills.md) explains the checks, privacy limits and how to turn off learning.
 
 ### Example: screening membranes for CO₂/N₂ separation
 

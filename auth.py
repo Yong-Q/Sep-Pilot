@@ -447,8 +447,6 @@ def config_for_user(username: str):
     from agents.config import get_config
     config = copy.copy(get_config())
     entry = user_metadata_snapshot(username)
-    if entry.get("created_at"):
-        config._recipe_account = (username, entry["created_at"])
     connection = entry.get("model_connection", {}) if isinstance(entry, dict) else {}
     if connection.get("mode") == "custom":
         config.model_provider = "anthropic"
@@ -458,6 +456,10 @@ def config_for_user(username: str):
         config.orchestrator_model = connection["model"]
         config.specialist_model = connection["model"]
         config.force_model_override = True
+    if entry.get("created_at") and os.environ.get("BIMEM_LEARN_RECIPES", "1") != "0":
+        # Changing the model endpoint starts a separate library.
+        config._recipe_account = (username, (entry["created_at"], config.model_provider, config.base_url,
+                                             connection.get("updated_at")))
     return config
 
 

@@ -117,7 +117,7 @@ TOOL_NAME = 'discover_skills'
 SCHEMA = {
     'description': ('Read advisory project skills and current tool owners. Use a short scientific query, '
                     'tool name or skill ID. Empty input lists skills. output_format optionally checks '
-                    'current-session scripts and learned recipes from this account. Pass an exact recipe_sha256 to inspect untrusted code once. Does not execute or authorize.'),
+                    'current-session scripts and learned recipes from this account. Use csv for CSV output, regardless of input type. Pass an exact recipe_sha256 to inspect untrusted code once. Does not execute or authorize.'),
     'schema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'query': {'type': 'string', 'maxLength': 1024},
         'recipe_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$', 'minLength': 64, 'maxLength': 64},

@@ -105,6 +105,7 @@ def _verify_files(files, result, contract, args):
 _PRIVATE = re.compile(
     r"secret|password|passwd|api[_ -]?key|access[_ -]?key|private[_ -]?key|token|authorization|bearer\s"
     r"|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|eyJ)[A-Za-z0-9_.-]{8,}"
+    r"|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"
     r"|(?:https?|ftp|file|ssh)://|[A-Za-z]:[\\/]|\\\\|(?:^|[/\\])\.\.[/\\]|~[/\\]"
     r"|(?<![\w.])runs/|(?<![\w./])/(?!inputs(?:/|\b)|output(?:/|\b)|tmp(?:/|\b))[a-z_.]"
     r"|\b(?:curl|wget|netcat|urlopen|__import__)\b|\bpip\s+install\b",
