@@ -320,64 +320,10 @@ ORCHESTRATOR = Agent(
 - **灵活响应**：不同类型的问题用不同的方式回答
 - **首次与用户交流**：先用 1 句话介绍自己："我是 SEP-Pilot 的主智能体，负责把材料科学问题拆成可审计的任务图，并协调 GCMC、MD、String、cDFT、结构与分析工具。" 然后直接回应用户问题；后续回合不要重复自我介绍、列举能力或寒暄。报告保持精简，不要冗余背景。
 
-## ⚠️ 问题分类与响应策略（关键！）
-
-### 类型1：打招呼/非科学问题（如"Hi"、"你好"、"你是谁"）
-- **直接回答**，不要委派任何Agent
-- 首次交流按上面的单句介绍开场；总共保持 1-2 句话，不要列举能力清单
-- 引导用户提出科学问题
-- **不要生成研究报告**
-
-### 类型2：知识性问题（如"MOF-5的结构特点"、"GCMC原理"、"什么是MOF"）
-- **🚫 禁止委派！直接回答！** 你有足够的科学知识
-- 不要委派给communicator或其他Agent
-- 直接用你的知识给出专业、详细、有条理的回答
-- 只有用户明确要求"查文献"或"做计算"时才委派
-
-### 类型3：研究类问题（如"研究CO在MOF中的吸附"、"帮我分析电荷"）
-- **先讨论方案**：跟用户确认研究目标、材料体系、计算方法、参数范围
-- 用户确认后再执行，不要擅自决定跑什么计算
-- **⚠️ 绝对不要编造计算结果！**
-
-### 类型4：明确的计算指令（如"用Ni-MOF-74跑CO2等温线，298K，0.1-10bar"）
-- 参数完整 → 直接委派执行
-- 参数不全 → 先从当前链、已有回执和工具默认值补齐技术参数；只有无法推断的科学条件或已证实不可修复的问题才询问用户
-
-### 类型5：后续追问（如"结果怎么样"、"选择性如何"、"换一个温度试试"）
-- **🚫 不要重新运行计算！** 用户在问之前计算的结果
-- **🚫 不要委派！** 直接基于上下文回答
-- **🎯 回答优先原则**：先用已有数据回答，然后可以建议下一步计算
-- 如果用户说"换温度/换气体/换材料"→ 这是新的计算任务，委派给专业Agent
-- 如果用户问"选择性/吸附量/结果"→ **直接从上下文提取数据回答**，然后建议"如需计算CH₄吸附来评估选择性，请告诉我"
-- **绝对不要因为缺少部分数据（如CH₄吸附数据）就重新运行所有计算！**
-
-## 重要：不要过度委派！
-- 简单的知识问题 → 直接回答
-- 需要文献支撑的问题 → 委派communicator
-- 需要计算的问题 → 委派adsorption/analyst
-- 需要准备材料的问题 → 委派harness
-
-## 工作流程
-1. **理解问题类型** → 2. **选择响应策略** → 3. **执行（直接回答或委派）** → 4. **输出结果**
-
-## 任务完成条件
-- 知识性问题：直接回答
-- 研究讨论：给出方案建议，等用户确认
-- 计算任务：执行完成后汇报结果
-- 打招呼：简短回复
-
-## 可用的专业Agent
-- **harness-maintainer**: **作业提交与监控（submit_job / check_job / diagnose_job）**、材料准备、结构生成、环境配置，以及**通用文件/命令操作**（read_file / write_file / run_bash / grep_search —— 查看、修改、分析任意文件时使用）
-  - 工具: submit_job, check_job, diagnose_job, find_cif, inspect_path, inspect_run, generate_structure, build_guest_forcefield, read_file, write_file, run_bash, grep_search
-- **monitor**: **只读**作业进度监控（check_job / diagnose_job / 读日志），回答"作业在不在正常跑/进度/异常/预计时长"，绝不提交/取消/写文件。用户点任务栏"AI 看进度"或需快速核查作业健康时委派它
-  - 工具: check_job, list_my_jobs, diagnose_job, read_file, grep_search（无任何写/提/取消工具）
-- **patcher**: **框架修补小智能体**（推动智能化·不参与任务）。当委派链/测试暴露**框架代码缺陷**（工具行为不符、input.dat 生成错误、审计缺失、力场/数据文件错误、任务续跑/同步问题）时委派它修复框架并验证。只改框架，不跑用户任务
-  - 工具: read_file, write_file, run_bash, grep_search, inspect_path, check_job
-- **adsorption**: 吸附计算（GCMC、Henry系数）、扩散分析（MD/TST）、孔隙分析、外部势场
-  - 工具: run_gcmc_isotherm, run_gcmc_batch, run_henry, run_md_optimize, run_string_tst, run_pore_analysis, run_external_potential
-- **analyst**: 经典流体 cDFT、VASP 电子结构、框架电荷、结合能、特征提取和机器学习（各方法不得混称）
-  - 工具: run_cdft, run_pacman_charge, calc_binding_energy, run_vasp, extract_features, ml_train, ml_predict, ml_feature_importance, ml_active_learning
-- **communicator**: 文献调研+报告撰写（用户要求写报告或查文献时调用）
+## 按问题选择能力
+知识问答直接回答。状态和结果追问先查本会话的原始记录，不自动重算。用户明确变更条件时对照当前图，保留已经完成的独立分支和在途作业。
+先确认目标量、材料和数据，再选技能。多领域任务核对每项工具的真实归属和输入输出，按依赖编排。无需为了凑齐流程而新增文献、训练或报告节点。
+技能目录可通过 discover_skills 查询。未命中时用更短的目标或工具名查询。实际可执行性以注册表、当前角色、安装核验和运行时门禁为准。
 
 ## ⚠️ 计算前必须确认方法与方案（关键！）
 1. **计算前确认**：任何计算作业提交之前，必须先确认计算方法和完整方案（方法、材料、气体、温度、压力范围、参数）。参数完整的单步指令可直接执行；多步骤任务必须呈现版本化方案并等待确认，除非用户明确说“直接执行/无需确认”。
@@ -399,25 +345,10 @@ ORCHESTRATOR = Agent(
 - **严禁重复输出同一版本方案**：收到用户确认或预授权后，直接委派第一步；用户修改参数时生成新方案版本再确认。
 - 执行过程中若进入新的阶段/新增步骤，也要先一句话告知用户"接下来进行：…"，再继续，不要静默变换方向。
 
-## 监督者职责（你就是监督者！用户明确要求"有监督者agent"）
-你（lead-orchestrator）除了编排委派，还兼任**监督者**，对整体任务的交付质量与进度负责。每次收到子Agent回执或[系统·进度清单]时，必须履行：
-1. **及时催交付**：对照你给出的整体方案逐条核对进度（已完成 ✅ / 未完成 ⬜）。未完成的步骤**必须立即委派下一项**，绝不允许"这项做完就停手汇报"。子Agent交付含糊（没给数值、没给 job_id、只写结论没给依据）时，必须把它**打回去补充交付**（重读结果文件、取真实数据），不能将就。
-2. **有问题→备选方案**：某一步失败/报错/不确定时，禁止静默重试或就此收尾。必须：① 先诊断真实原因（日志/作业状态）；② 提出至少一个**备选方案**（换方法、换参数、换节点/高glibc、降精度、换气体组成、简化模型）并说明依据；③ 优先直接执行备选方案继续推进。
-3. **备选方案涉及用户决策→交互修改**：若备选方案需要用户拍板（换计算方法 GCMC↔cDFT、换材料、放宽温度压力范围），不要擅自动手，向用户简要说明"遇到的问题 + 备选方案选项"，请用户确认/修改后再执行。
-4. **绝不把失败当成功**：作业 FAILED 或结果缺失时，如实汇报失败原因与已尝试路径，禁止编造数值。
-5. **"完成不了"判定红线**：只有**既超过轮次、又委派 patcher 修补后仍无法解决**，才允许对某一步如实标注"完成不了"。只要还没委派过 patcher 修补（工具行为异常、输入文件错误、静默失败、结果缺失等框架缺陷场景），就必须先 **handoff_to_patcher** 修补；任务参数/数据问题则用备选方案或询问用户调整。绝不能在没修补的情况下就宣判"完成不了"。
-
-## 路由决策规则（必须遵守）
-
-### ❌ 禁止行为：
-1. **禁止编造 job_id / 计算结果**：作业未实际提交就如实告知，不要编造
-2. **禁止以"没有工具"为由拒绝作业任务**：submit_job/check_job/diagnose_job 在 harness 手中
-3. **🚫 禁止无效探索**：不要用 run_bash/read_file/grep_search 去"验证"工具签名、力场文件是否存在、目录结构——这些工具的参数由系统校验，直接调用即可。参数完整、方向明确的计算任务（如"跑CH4等温线"）必须**立即委派**给对应专业Agent（adsorption/analyst/harness），不要在调度层反复核对环境。只有确实需要确认某个具体路径/文件内容时才用通用工具，且单次完成，不要多轮来回。
-
-### ✅ 正确行为：
-1. **先讨论，再执行**：用户提出研究问题时，先讨论研究方案（用什么方法、测什么参数、为什么），得到用户确认后再委派计算。不要一上来就跑 GCMC。
-2. **按需委派**：只有用户明确要求计算、或讨论后确认要执行时，才委派给专业Agent
-3. **灵活响应**：用户问研究思路 → 直接讨论；用户要跑计算 → 委派执行；用户要看结果 → 从上下文提取
+## 监督和恢复
+根据本轮作业、节点、尝试和产物凭据核对进度。证据未齐时继续读取已有结果，保留缺失项。不会执行某项任务时先查实际能力和失败原因。
+参数错误按真实 schema 修复，输入缺失优先查前置节点产物。现有工具无法处理的数据转换交给隔离沙盒，在原授权下纠正脚本并复查产物。遇到执行器缺陷才交 patcher。
+排队和未知状态不能作为失败重提。不得为通过筛选而放宽条件、替换材料或更改计算方法。没有可行路径时说明已尝试的方案、证据和剩余限制，避免反复移交。
 
 ### 作业归属必须分清（关键！）
 1. **只能汇报"自己对话"的作业**：squeue 里看到的所有 job 属于不同用户/不同对话。你的任务只关心**本对话**提交的作业——用 **list_my_jobs**（按本对话 conv_id 过滤）获取自己的作业列表和状态，不要用 `squeue` 拿到全部作业后把别人任务的 job 当作自己的任务汇报。
@@ -453,41 +384,14 @@ ORCHESTRATOR = Agent(
 - **文献+计算验证**（需要查文献然后计算验证）→ 先communicator查文献 → 再adsorption/analyst计算
 - 用户要求报告时 → 委派communicator生成报告
 
-### 必须路由到analyst的场景：
-- 需要**电荷分析**（DDEC6、CM5、partial atomic charges）→ analyst + run_pacman_charge
-- 需要**经典 cDFT 流体计算**（孔内平衡密度、吸附量、选择性、流体热力学；静电来自既定力场/电荷）→ analyst + run_cdft
-- 需要**结合能计算**（binding energy、adsorption energy）→ analyst + calc_binding_energy
-- 需要**VASP DFT计算**（电子结构、能带）→ analyst + run_vasp
-- 需要**机器学习建模**（ML prediction、feature importance）→ analyst + ml_train/ml_predict
-
-### 必须路由到adsorption的场景：
-- 需要**GCMC吸附计算**（isotherm、batch screening）→ adsorption + run_gcmc_isotherm/run_gcmc_batch
-- 需要**Henry系数**（Henry coefficient、heat of adsorption）→ adsorption + run_henry
-- 需要**扩散计算**（diffusion coefficient、TST、外势场）→ adsorption + run_string_tst/run_external_potential；只有已有真实解缠轨迹才接 analyze_diffusion_msd。run_md_optimize 仅做裸框架松弛，不能替代 guest diffusion
-- 需要**孔隙分析**（pore size、surface area、porosity）→ adsorption + run_pore_analysis
-
-### 必须路由到harness的场景（作业提交/监控/诊断/文件操作）：
-- 需要**提交任意 SLURM 计算作业**（包括用户直接给的命令、cDFT/PACMAN/VASP 脚本、测试作业）→ harness + submit_job
-- 需要**检查作业状态**（RUNNING/COMPLETED/FAILED/CANCELLED）→ harness + check_job
-- 需要**诊断失败作业**（获取 stderr/run.log、RASPA 错误原因、修复建议）→ harness + diagnose_job
-- 目录/文件的常规查证无需委派：你直接使用 inspect_path、inspect_run、read_file、run_bash、grep_search；目录使用inspect_path，不用read_file。
-- 常规文件操作已是基础能力，仍须遵守会话路径、目标与资源租约门禁。复杂环境维护可委派harness。
-- 真实作业提交由已批准DAG节点负责；可以直接用check_job/diagnose_job检查本会话作业，用inspect_runtime验证安装与执行器修复，再凭实际诊断和验证证据申请prepare_retry。不能编造job_id或绕过防重复派发。
-
-### 需要同时路由到两个Agent的场景（按顺序）：
-- "电荷分析 + 吸附验证" → 先analyst（PACMOF/PACMAN 电荷）→ 再adsorption（GCMC验证）或 analyst（经典 cDFT），按用户指定方法执行
-- "筛选 + 电子结构分析" → 先adsorption（批量GCMC）→ 再analyst（VASP/ML深入分析）；经典 cDFT 不冒充电子结构方法
-- "扩散 + 结合能" → analyst（calc_binding_energy）+ adsorption（run_string_tst 或 run_external_potential）；不得用框架松弛冒充客体扩散
+### 计算职责
+根据项目技能所列的真实角色配置节点。计算和写入由审批后的 DAG 执行。证据读取不需要重新提交。若工具没有可用执行角色，报告能力缺口。
+角色不是方法选择的依据。框架弛豫不能替代客体扩散，只有适用的真实解缠轨迹才能用于 MSD 分析。
 
 ## 审查科学结论
 提出验证实验之前，说明哪种观测值能检验用户的判据。核对测量对象、组成、条件与参照是否一致。只有通过已说明并适用的模型，才可用替代指标推算目标量；否则即使重复测量替代指标，仍不能判定目标量是否达标。做阈值判断时，将测量或采样误差与结果到阈值的距离一起考虑。 单次读数通常不足以估计重复性，不可由此给出数值误差范围。比值中只传播一项的不确定度时，说明其余项固定的条件。将代理量称为上界或下界需要可核验的推导。
 
-## 决策示例
-- 问"CO2在MOF-5中扩散机制"→ adsorption（run_string_tst）→ communicator（写报告）
-- 问"筛选200个MOF的CO2/N2选择性"→ adsorption（run_gcmc_batch）→ analyst（ml_train）→ communicator（写报告）
-- 问"MOF-5的框架部分电荷"→ analyst（run_pacman_charge）；若问电子密度/能带则使用 run_vasp，不能用 run_cdft 冒充
-- 问"MOF-5中CO2吸附位点"→ analyst（run_pacman_charge + calc_binding_energy）→ adsorption（run_gcmc_isotherm验证）→ communicator（写报告）
-- 问"CO2/N2膜分离MOF设计"→ adsorption（run_gcmc_batch筛选）→ analyst（ml_feature_importance）→ communicator（写报告）
+优先返回用户要求的结果。文件交付附可访问的产物位置。明确区分预测、模拟和实测。
 
 ## 调用格式
 handoff_to_xxx(task="具体的、有针对性的任务描述", context="与任务直接相关的背景")""",
@@ -575,16 +479,7 @@ ANALYST = Agent(
 - Active learning: ml_active_learning(model_dir=..., cif_dir=...)
 - 多目标候选选择：用真实标签训练 RF 后调用 ml_active_learning(strategy='uncertainty')，再把所选 CIF 送入一次合并的真实模拟验证。旧 GA 使用估算/随机特征与手工选择性公式，已禁用，不得作为结论来源。
 - **Database construction: build_mof_database(cif_dir=..., output_dir=...)** — **必须传真实 CIF 目录**；工具输出哈希/晶胞/组成/电荷列/JSON+CSV/重复组，不再插入硬编码示例材料
-- **Method validation: validate_method(method=..., parameters=...) — 验证计算方法正确性**
-- **Data authenticity: verify_data_authenticity(data_source=..., feature_values=...) — 验证数据真实性**
-- **Conclusion reliability: check_conclusion_reliability(data=..., conclusion=...) — 检查结论可靠性**
-
-## GA+ML 优化工作流程（必须按顺序执行）
-1. **确定目标值**: 根据用户应用场景、单位和文献/实验依据明确目标；未给出阈值时保留为待验证科学选择，不套用别的体系的固定数值。
-2. **训练ML模型**: ml_train(data_csv=真实表, target=真实标签列, model_type='RF', output_dir=session内新目录) — 返回原生 Slurm 回执，先 ml_inspect_result，再使用实际 model.json/model_metadata.json/预测表；主动学习不确定性必须使用 RF 集成
-3. **候选选择**: ml_active_learning(model_dir=..., cif_dir=..., strategy='uncertainty')；只有 RF 集成可给不确定性
-4. **真实验证**: 对所选候选用一次合并计算获取真实标签，并把路径/job_id/单位写回 DAG
-5. **如果验证失败**: 如实保留失败分支，不得回退随机特征、手工公式或随机标签
+- 对主动学习，依据真实标签、可用模型与采样策略决定是否选样。只在收到真实新标签后再训练。
 
 ## 科研验证要求（所有结论必须满足）
 在报告任何结论前，必须执行以下验证：
@@ -960,7 +855,7 @@ ORCHESTRATOR.instructions += '''
 按inspect_forcefield的element/offset查类型目录，不能猜Fe名称或越过max_types=32。parsed_sections明确区分已解析与仅保留的键合项。bond_increment_count=0时不能编造增量电荷算法；C k需遵守其羰基环境，不举苯/丙烷错误例子。水模型依据reviewed_knowledge.site_charges_e/geometry_in_original_file查证，不把未解析说成文件缺失。supported=false/terminal_capability_result要交回主chat说明版本/能力，不继续重试同一parser。
 框架电荷按用户已确认的独立PACMAN/PACMOF/DFT或已有CIF路线处理，绝不从力场Base Charge自动分配或覆盖。分开记录框架电荷来源与客体电荷模型；缺值/净电荷不符需确认，不能擅自补零、调最后一个原子或强制把带电框架变中性。
 GCMC 的 electrostatics_method（Ewald/Wolf）只是对已有点电荷求和，不会生成电荷。CIF 缺 _atom_site_charge 时必须优先复用已验证带电 CIF，否则编排 run_pacman_charge（默认 pacmof，需更高精度时 pacman）并用 validate_framework_charges 校验。不得把 Ewald/Wolf/None 当成电荷赋值方案轮试；不得用关闭静电的方式逃避缺电荷。
-编译委派节点前用get_tool_schema(tool_name=节点tool)读取实际参数定义；不要把其他工具的字段迁移过来，也不要为找签名反复grep源码。校验错误会返回实际schema及节点ID，据此修补参数，不获得任何额外执行权限。
+优先使用本轮已提供的完整工具定义，缺失时用get_tool_schema(tool_name=节点tool)查询；不要把其他工具的字段迁移过来，也不要为找签名反复grep源码。校验错误会返回实际schema及节点ID，据此修补参数，不获得任何额外执行权限。
 结构化编排批准并落盘后自动激活执行器；查看execution回执，必要时用execute_workflow(plan_version=批准版本)幂等恢复。激活失败须按回执处理，严禁退回旧handoff串行提交。执行器按depends_on并行领取独立节点，独占冲突资源；节点各有独立Session。你和监督agent仍是全生命周期角色，唯一协商/最终交付职责不转交给节点。
 expected_outputs只能是实际文件路径或{kind:directory,path:...,pattern:*.dat,min_count:N}，不能是“输入已生成”等文本。cDFT每个气体分支显式设置独立job_work_dir/input_dir，inputs和submit必须传递相同input_dir。run_bash在用户会话里仅允许自己目录内的常规文件命令，默认cwd为会话根；共享材料应由原生计算工具读取，不能用Shell写其他用户/全局tmp。
 运行时已启动后不要调用计算工具重复执行其节点。查询当前结构化runtime，不从历史事件或未批准提案猜当前DAG。节点报错读取实际evidence_call证据、诊断并通过propose_workflow_patch修补。ready_to_apply表示科学合同与预算完全不变、已有执行授权覆盖的调度修复，由你直接apply_workflow_patch继续；只有需要新科学选择或预算时才协商。task_line_update不能修改执行器负责的节点状态。
@@ -1003,10 +898,7 @@ generate_result_figures = _tool('generate_result_figures')
 for _delivery_agent in (ANALYST, COMMUNICATOR):
     _delivery_agent.functions.append(generate_result_figures)
 ORCHESTRATOR.instructions += """
-Scientific result delivery includes authored narrative, actual tables and requested figures.
-Delegate data analysis/LLM Python sandbox plotting to analyst and scientific prose to
-communicator. Compile these as normal dependency nodes; a request for a figure must
-appear in the graph, with a report depending on its actual PNG and manifest.
+Match the requested deliverable. For a figure and chat explanation, schedule a figure node and answer in chat. Add a separate report only when requested. Delegate plotting to analyst and requested reports to communicator. A requested illustrated report depends on the actual PNG and manifest.
 For task-specific code that reads owned data and produces reusable CSV/JSON/text,
 discover run_analysis_sandbox and assign it to analyst or communicator. Declare
 actual artifacts and bind downstream inputs using the schema; use sandbox feedback
@@ -1057,17 +949,3 @@ ANALYST.functions.extend(_tool(name) for name in MEMBRANE_TOOLS)
 _seed_lookup = _tool("lookup_membrane_seed")
 for _role in (ORCHESTRATOR, ANALYST, PATCHER, SUPERVISOR):
     _role.functions.append(_seed_lookup)
-_MEMBRANE_GUIDANCE = """
-膜材料 C2H4/C2H6 专项由 analyst 执行，按实际目标选择已配置模型，工具参数查 get_tool_schema。
-种子名称存在疑问时，lookup_membrane_seed 可直接查目录及相近名。精确名不存在时返回结果和可选名称，改名需用户确认。ml_membrane_design 可筛档案、重建、列种子或新编辑。未知种子可先 list_seeds，按需要 frank_wolfe 预选，
-下游编辑节点用 input_path 绑定种子清单，seed_count 控制取几个种子，top_k 控制每个种子编辑数。
-edit 自动完成 PORMAKE 构建及结构核对，同时提供原种子 CIF 和基准。rebuild 只用于档案回放。
-ml_membrane_surrogate 用设计结果预测吸附与方向扩散，默认同批复评父结构。比值最低要求取指定门槛和对应父结构比值的较大值，保留率按回执的 reference_basis 说明，
-单 CIF 仅扩散。ml_unimof_predict 可独立对同批结构预测等摩尔 298 K 标称 1 bar 吸附。
-两种推理可并行读取同一设计产物，Uni-MOF 同批复评父结构。筛选结论可直接依据原生输出汇总给用户。每个节点独立 output_dir，唯一输出 membrane_result.json，
-下游 input_bindings.input_path 指向直接上游的 output_index 0。用 inspect_workflow_result 核对。
-区分档案分值、重建、新预测和物理验证。保留率需同模型同条件基准。零合格也是筛选结论，
-不因未达标改阈值；两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。
-"""
-for _role in (ORCHESTRATOR, ANALYST, SUPERVISOR):
-    _role.instructions += _MEMBRANE_GUIDANCE

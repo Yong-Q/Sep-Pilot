@@ -39,6 +39,14 @@ The agent that encounters a missing file can consult the task's source index and
 
 Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. The [figure style guide](docs/llm-result-plotting.md) explains the shared palette, sizing, editable exports and how to override the defaults. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
 
+### How agents choose skills
+
+The planner selects up to four short guides for the current question. The read-only `discover_skills` tool also accepts a skill ID, a tool name or a short description. An empty query lists the catalog. The planner checks registered tools and their owners before drafting a workflow. A skill match alone cannot authorize execution or confirm that a scientific package is installed.
+
+For example, ask “Which tools would you use for pore geometry, equilibrium adsorption and transport barriers? Check the workflow without submitting jobs.” For a calculation, specify the materials, scientific conditions and deliverables. The agent can use separate branches for independent analyses and carry forward verified results after an edit.
+
+When a native function cannot handle an analysis, the agent can look up an earlier successful sandbox script in the same conversation by output format. Discovery checks the original execution, script, inputs and outputs. The agent must review the reference, bind current inputs and use a fresh output directory. [Skill selection and reuse](docs/project-skills.md) describes the limits and diagnostics.
+
 ### Example: screening membranes for CO₂/N₂ separation
 
 ![Parallel GCMC, cDFT and MD calculations feed into verification, recovery and candidate ranking](docs/figures/05_scheme1.png)

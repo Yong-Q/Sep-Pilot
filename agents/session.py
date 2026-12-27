@@ -2348,6 +2348,7 @@ class Session:
             # Supervisor/API outage must not permanently stall the main workflow.
         finally:
             self._supervisor_finalizing = False
+            self._review_skill_tool = None
             self._scientific_verification_tools = set()
             self._scientific_source_required = False
         decision = self._audit_supervisor_decision(decision, event)
@@ -4217,7 +4218,9 @@ class Session:
             from .membrane import ADAPTERS
             if not draft_tools:
                 draft_tools = [definition['name'] for definition in suggested_schemas]
-                if any(c['id'] == 'membrane-design' for c in cards):
+                if (self.goal_contract.execution_mode == 'workflow' and
+                        (any(c['id'] == 'membrane-design' for c in cards)
+                         or set(self.goal_contract.gases) == {'C2H4', 'C2H6'} and any(c['id'] == 'overview' for c in cards))):
                     draft_tools = sorted(set(draft_tools) | set(ADAPTERS))
             schemas = []
             for name in draft_tools:

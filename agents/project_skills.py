@@ -22,6 +22,18 @@ def _skill(terms, tools, guide):
     return Skill(tuple(terms.split('|')), tuple(tools.split()), guide)
 
 
+_MEMBRANE_GUIDANCE = """膜材料 C2H4/C2H6 专项由 analyst 执行，按实际目标选择已配置模型，工具参数查 get_tool_schema。
+种子名称存在疑问时，lookup_membrane_seed 可直接查目录及相近名。精确名不存在时返回结果和可选名称，改名需用户确认。ml_membrane_design 可筛档案、重建、列种子或新编辑。未知种子可先 list_seeds，按需要 frank_wolfe 预选，
+下游编辑节点用 input_path 绑定种子清单，seed_count 控制取几个种子，top_k 控制每个种子编辑数。
+edit 自动完成 PORMAKE 构建及结构核对，同时提供原种子 CIF 和基准。rebuild 只用于档案回放。
+ml_membrane_surrogate 用设计结果预测吸附与方向扩散，默认同批复评父结构。比值最低要求取指定门槛和对应父结构比值的较大值，保留率按回执的 reference_basis 说明，
+单 CIF 仅扩散。ml_unimof_predict 可独立对同批结构预测等摩尔 298 K 标称 1 bar 吸附。
+两种推理可并行读取同一设计产物，Uni-MOF 同批复评父结构。筛选结论可直接依据原生输出汇总给用户。每个节点独立 output_dir，唯一输出 membrane_result.json，
+下游 input_bindings.input_path 指向直接上游的 output_index 0。用 inspect_workflow_result 核对。
+区分档案分值、重建、新预测和物理验证。保留率需同模型同条件基准。零合格也是筛选结论，
+不因未达标改阈值；两气体比值不等于实测膜选择性。按要求报告分歧、适用域和验证需求。"""
+
+
 SKILLS = {
     'parallel-task-executor': _skill('DAG|任务图|工作流|并行|并发|多步骤|改参数|改为|修改后续|workflow|in parallel',
         'task_line_query record_workflow_draft propose_workflow_patch apply_workflow_patch',
@@ -45,7 +57,7 @@ SKILLS = {
         'Match owner, attempt and scheduler ID. Pending or UNKNOWN is not a failure. Reconcile before retry. Never use a new submission to check status.'),
     'results': _skill('结果文件|结果收集|读取结果|收集结果|原始结果|inspect results|result files',
         'inspect_workflow_result inspect_run inspect_path', 'Read the native receipt of the current attempt and check corresponding artifacts. Separate missing, failed, partial and successful outputs.'),
-    'nature-figure': _skill('绘图|画图|作图|出图|带图|柱形图|热图|散点图|图表|plot|figure|chart',
+    'nature-figure': _skill('绘图|画图|作图|出图|带图|分面图|分面展示|柱形图|柱状图|折线图|热图|散点图|图表|可视化|plot|figure|chart|faceted|scatter|bar chart',
         'generate_result_figures read_result_guidance plot_result_code',
         'Bind figure sources to verified data steps. Preserve the user’s style, units and comparisons. Review actual PNGs and revise visible defects using the previous attempt.'),
     'nature-reader': _skill('精读|论文解读|解读论文|解读文献|阅读文献|read paper|read pdf',
@@ -60,7 +72,7 @@ SKILLS = {
         'Join by structure and condition, never row order. State denominator and units. Keep excluded candidates and explain an empty screen without relaxing thresholds.'),
     'charge': _skill('电荷|PACMAN|PACMOF|charge assignment|framework charge',
         'run_pacman_charge validate_framework_charges', 'Validate the charged CIFs and expected cell charge before dependent simulations. Do not replace an explicit charge source with a force field.'),
-    'cdft': _skill('cDFT|经典密度泛函|classical density functional',
+    'cdft': _skill('cDFT|经典流体吸附|经典密度泛函|classical density functional',
         'run_cdft analyze_cdft_screening prepare_cdft_partial_recovery',
         'Classical fluid density is distinct from electronic DFT. Preserve the pressure or density basis. Keep converged rows and flag failures. Only retry unresolved materials under the approved method.'),
     'pore-analysis': _skill('Zeo++|zeopp|PLD|LCD|比表面积|孔径|孔隙率|孔体积|空隙率|pore volume|void fraction|pore size',
@@ -77,7 +89,7 @@ SKILLS = {
     'guest-forcefield': _skill('客体力场|力场参数|guest force field|guest forcefield|OPLS|UFF|LigParGen',
         'discover_forcefield inspect_forcefield build_guest_forcefield',
         'Inspect the requested version and atom types. Keep guest and framework charges separate. Do not infer conversion support from a parameter table.'),
-    'string-tst': _skill('String-TST|string method|TST|过渡态|迁移势垒|扩散势垒|最小能量路径|migration barrier',
+    'string-tst': _skill('String-TST|String TST|string method|TST|过渡态|迁移势垒|扩散势垒|最小能量路径|migration barrier',
         'run_string_tst run_external_potential', 'Verify the guest, potential, direction and endpoints. A barrier alone is insufficient for a diffusion coefficient.'),
     'structure-gen': _skill('PORMAKE|构建结构|生成结构|结构生成|生成MOF|生成COF|generate structures',
         'generate_structure stage_cif_subset', 'Check building blocks, topology, requested count and size limit. Track generated CIF identities and validate actual yield.'),
@@ -87,8 +99,8 @@ SKILLS = {
         'Check the declared setup versus submission action. Preserve exchange-correlation, k-point and convergence settings.'),
     'membrane-design': _skill('逆向设计|反向设计|Frank-Wolfe|Frank–Wolfe|inverse design|去单 F|单 F 移除|种子|linker edit|Uni-MOF|UniMOF',
         'ml_membrane_design ml_membrane_surrogate ml_unimof_predict lookup_membrane_seed',
-        'Filter the seed inventory for the required edit. Bind the edit to the inventory and both estimators to the design receipt. Compare each candidate with its own parent in the same inference batch.'),
-    'machine-learning': _skill('机器学习|主动学习|模型训练|不确定性采样|active learning|machine learning|训练模型|随机森林|random forest',
+        _MEMBRANE_GUIDANCE),
+    'machine-learning': _skill('机器学习|主动学习|模型训练|训练权重|不确定性采样|active learning|machine learning|训练模型|随机森林|random forest',
         'ml_template_plan ml_active_learning_plan ml_train ml_predict ml_active_learning ml_inspect_result ml_append_labels',
         'Establish label and feature provenance. Separate acquisition, actual label collection and retraining. Keep held-out evaluation independent.'),
     'sandbox-analysis': _skill('沙盒|自定义分析|sandbox|自定义处理|数据转换|转换成csv|转换为csv|复用脚本|reuse script',
@@ -134,14 +146,16 @@ def match(query, *, tool=None, limit=4):
     ranked = []
     for key, spec in SKILLS.items():
         score = 0
-        if key == exact or _pattern('$' + key).search(text):
+        if key == exact or _pattern('$' + key).search(text) or ('-' in key and _pattern(key).search(text)):
             score = 200
-        elif tool in spec.tools or text in spec.tools:
+        elif tool in spec.tools or any(_pattern(name).search(text) for name in spec.tools):
             score = 120
         else:
             score = sum(10 + min(12, len(t)) for t in spec.terms if _pattern(t).search(text))
         if score:
-            ranked.append((score, key))
+            # Generic coordination hints must not crowd out a concrete method.
+            penalty = 8 if key in {'jobs', 'overview', 'parallel-task-executor'} and score < 120 else 0
+            ranked.append((score - penalty, key))
     return [key for _, key in sorted(ranked, key=lambda row: -row[0])[:limit]]
 
 
@@ -201,15 +215,22 @@ def project(session, agent, runtime):
     """
     role = agent.name
     if role == 'supervisor' and getattr(session, '_review_skill_tool', None):
-        return [_card(key, session.registry) for key in match('', tool=session._review_skill_tool, limit=2)], []
+        tool = session._review_skill_tool
+        keys = dict.fromkeys(['workflow-recovery', *match('', tool=tool, limit=2)])
+        return [_card(key, session.registry) for key in keys], []
     if (role not in {'lead-orchestrator', 'analyst', 'adsorption', 'communicator', 'operations', 'patcher'}
             or TOOL_NAME not in agent.function_map() or getattr(session, '_resource_review_tools', None)):
         return [], []
     nodes = runtime.get('nodes') or {}
     failed_tools = [(n.get('contract') or {}).get('tool') for n in nodes.values()
                     if isinstance(n, dict) and n.get('status') in {'failed', 'validation_failed', 'uncertain'}]
-    if role in {'patcher', 'operations'} and failed_tools:
-        keys = ['workflow-recovery', *match('', tool=failed_tools[0], limit=2)]
+    if failed_tools and (role in {'patcher', 'operations'} or
+                         role == 'lead-orchestrator' and (session._control_source or {}).get('origin') == 'system'):
+        keys = ['workflow-recovery']
+        for tool in dict.fromkeys(t for t in failed_tools if isinstance(t, str)):
+            keys.extend(match('', tool=tool, limit=1))
+            if len(set(keys)) >= 4:
+                break
     else:
         query = session.context.get('scientific_review_question') or session.goal_contract.active_goal
         if not isinstance(query, str) or not query.strip():
@@ -223,9 +244,12 @@ def project(session, agent, runtime):
         # Supply one unambiguous native definition per matched area. A dedicated
         # schema call remains available for optional or larger interfaces.
         remaining = 6000
+        exposed = agent.function_map()
         for card in cards:
+            if card['id'] in {'jobs', 'workflow-recovery', 'parallel-task-executor'}:
+                continue
             for name in card['tools']:
-                if name in agent.function_map() or any(s['name'] == name for s in schemas):
+                if name in exposed or any(s['name'] == name for s in schemas):
                     continue
                 definition = session.registry.get(name).to_claude_schema()
                 cost = len(json.dumps(definition, ensure_ascii=False, separators=(',', ':')))
