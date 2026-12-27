@@ -379,3 +379,58 @@ test('a delayed active poll cannot revive a turn after a newer done SSE while hi
   expect(container.querySelector('.processing')).toBeNull();
   expect(server.posts).toHaveLength(0);
 });
+
+const workflowAt = (snapshot_at, status, username = 'fixture') => ({
+  scope: { username, conv_id: 'one' }, snapshot_at,
+  parallel_runtime: { plan_version: 1, nodes: { compute: { description: 'Compute', status } } },
+});
+const dagLabel = () => container.querySelector('.stable-dag-node')?.getAttribute('aria-label');
+
+test('a reconnected server can restart its revision counter without rolling back snapshots', async () => {
+  jest.useFakeTimers();
+  await mount();
+  await event({ done: false, uid: '100', revision: 25, workflow: workflowAt(10, 'running') });
+  expect(dagLabel()).toBe('Compute：正在执行');
+  const previous = server.streams.one;
+  await act(async () => previous.end());
+  await flush();
+  await act(async () => jest.advanceTimersByTime(500));
+  await flush();
+  expect(server.streams.one).not.toBe(previous);
+  await event({ done: true, uid: '100', revision: 0, workflow: workflowAt(9, 'pending') });
+  expect(dagLabel()).toBe('Compute：正在执行');
+  expect(container.querySelector('.processing')).not.toBeNull();
+  await event({ done: true, uid: '100', revision: 1, workflow: workflowAt(11, 'succeeded') });
+  expect(dagLabel()).toBe('Compute：已完成');
+  expect(container.querySelector('.processing')).toBeNull();
+});
+
+test('returning to a conversation immediately restores its graph while a refresh is pending', async () => {
+  await mount();
+  await event({ done: false, uid: '100', revision: 5, workflow: workflowAt(10, 'running') });
+  await switchTo('Second conversation');
+  expect(dagLabel()).toBeUndefined();
+  server.detailQueue.push(deferred());
+  server.answerQueue.push(deferred());
+  await switchTo('First conversation');
+  expect(dagLabel()).toBe('Compute：正在执行');
+});
+
+test('a workflow belonging to another user cannot replace the current DAG', async () => {
+  await mount();
+  await event({ done: false, uid: '100', revision: 1, workflow: workflowAt(10, 'running') });
+  await event({ done: true, uid: '100', revision: 2, workflow: workflowAt(11, 'failed', 'other') });
+  expect(dagLabel()).toBe('Compute：正在执行');
+  expect(container.querySelector('.processing')).not.toBeNull();
+});
+
+test('a late detail response cannot override a newer SSE status or graph', async () => {
+  const oldDetail = deferred();
+  server.detailQueue.push(oldDetail);
+  await mount();
+  await event({ done: false, uid: '100', revision: 1, workflow: workflowAt(10, 'running') });
+  oldDetail.resolve(response(detail([], { current_uid: '100', workflow: workflowAt(10, 'pending') })));
+  await flush();
+  expect(dagLabel()).toBe('Compute：正在执行');
+  expect(container.querySelector('.processing')).not.toBeNull();
+});

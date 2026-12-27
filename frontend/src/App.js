@@ -1035,8 +1035,16 @@ export default function App() {
     setMessages(merged);
     return true;
   }, [currentTicket, getHistory]);
+  const currentWorkflow = useCallback((ticket, workflow) => {
+    if (!workflow) return true;
+    const scope = workflow.scope;
+    if (scope && (scope.username !== ticket.owner || scope.conv_id !== ticket.convId)) return false;
+    const key = JSON.stringify([ticket.owner, ticket.convId]);
+    const stamp = Number(workflow.snapshot_at);
+    return !Number.isFinite(stamp) || stamp >= Number(workflowSnapshotRef.current[key] || 0);
+  }, []);
   const acceptStatus = useCallback((ticket, data, checkRevision = false) => {
-    if (!currentTicket(ticket)) return false;
+    if (!currentTicket(ticket) || !currentWorkflow(ticket, data.workflow)) return false;
     const entry = getHistory(ticket.owner, ticket.convId);
     if (ticket.readId < Math.max(entry.committedRead, entry.statusRead)) return false;
     const revision = Number(data.revision);
@@ -1051,7 +1059,7 @@ export default function App() {
     if (checkRevision && Number.isFinite(revision)) entry.revision = revision;
     entry.statusRead = ticket.readId;
     return true;
-  }, [currentTicket, getHistory]);
+  }, [currentTicket, getHistory, currentWorkflow]);
   const reloadHistory = useCallback(async (owner, id) => {
     const ticket = historyTicket(owner, id);
     const response = await fetch(API + '/conversations/' + id, { headers: authHeaders() });
@@ -1060,11 +1068,11 @@ export default function App() {
     return commitHistory(ticket, detail);
   }, [historyTicket, commitHistory]);
   const acceptWorkflow = useCallback((next, expectedConvId) => {
-    if (!next || next.scope?.conv_id !== expectedConvId) return;
+    if (!next || next.scope?.conv_id !== expectedConvId || next.scope.username !== selectionRef.current.owner) return;
     const revision = Number(next.snapshot_at || 0);
     const key = JSON.stringify([next.scope.username, expectedConvId]);
     const previous = Number(workflowSnapshotRef.current[key] || 0);
-    if (revision < previous) return;
+    if (!Number.isFinite(revision) || revision < previous) return;
     workflowSnapshotRef.current[key] = revision;
     const merged = retainGraph(workflowCacheRef.current[key], next);
     workflowCacheRef.current[key] = merged;
@@ -1159,6 +1167,10 @@ export default function App() {
       .then(r => r.ok ? readJsonResponse(r) : null)
       .then(d => {
         if (!active || !d) return;
+        // A newer graph may have arrived while this history request was in flight.
+        // Preserve its messages independently of the graph timestamp.
+        const scope = d.workflow?.scope;
+        if (scope && (scope.username !== user || scope.conv_id !== convId)) return;
         if (!commitHistory(ticket, d)) return;
         // 切换/打开一个**正在处理**的会话时，恢复实时轮询。
         // 否则该会话看起来"任务和响应消失"——后端 agent 其实还在跑，
@@ -1167,10 +1179,10 @@ export default function App() {
         if (acceptStatus(ticket, { ...d, done: !d.is_processing })) {
           setProcessing(!!d.is_processing);
           if (!d.is_processing) setPartial(null);
+          setInterruptRequested(false);
+          setQueuedRedirect('');
+          acceptWorkflow(d.workflow, convId);
         }
-        setInterruptRequested(false);
-        setQueuedRedirect('');
-        acceptWorkflow(d.workflow, convId);
       }).catch(() => {});
     return () => { active = false; };
   }, [user, convId, acceptWorkflow, historyTicket, getHistory, commitHistory, acceptStatus]);
@@ -1185,6 +1197,7 @@ export default function App() {
     const applyEvent = async data => {
       if (!active || data.conv_id !== convId) return;
       const ticket = historyTicket(user, convId);
+      if (!currentWorkflow(ticket, data.workflow)) return;
       let confirmedDetail = false;
       if (!acceptStatus(ticket, data, true)) {
         const entry = getHistory(user, convId);
@@ -1237,9 +1250,14 @@ export default function App() {
     followWorkflowEvents({
       url: API + '/conversations/' + convId + '/events',
       headers: authHeaders, signal: controller.signal, onEvent: applyEvent,
+      // Revisions belong to one server process. Keep turn and snapshot
+      // watermarks across reconnects, but allow a restarted counter.
+      onState: state => {
+        if (active && state === 'connected') getHistory(user, convId).revision = -1;
+      },
     });
     return () => { active = false; controller.abort(); };
-  }, [user, convId, acceptWorkflow, historyTicket, acceptStatus, commitHistory, currentTicket, getHistory]);
+  }, [user, convId, acceptWorkflow, historyTicket, acceptStatus, commitHistory, currentTicket, getHistory, currentWorkflow]);
 
   // Main model can be idle while workers run. Keep the selected conversation
   // observable and wake the progress poll when a lifecycle event starts a turn.
