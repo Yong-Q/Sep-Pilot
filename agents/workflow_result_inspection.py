@@ -57,7 +57,16 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
                 'available_read_only_tools':['read_file','get_tool_schema']}
     token = node.get('token')
     goal = copy.deepcopy(main.goal_contract.to_dict())
+    # An isolated owner reviews a bound attempt across chat/lifecycle turns.
+    # Its authority ends on a new user epoch, interrupt or actor replacement.
+    # Interactive reads still belong to the precise requesting turn.
     turn = getattr(main, '_api_turn_id', None)
+    if expected_token is not None and hasattr(main, '_native_workflow_control'):
+        from .workflow_user_control import workflow_control_guard
+        turn_current = workflow_control_guard(main, runtime.username, runtime.conv_id)
+    else:
+        def turn_current():
+            return getattr(main, '_api_turn_id', None) == turn
     identity_fields = ('token', 'attempt_id', 'job_ids', 'contract', 'result_ref', 'result',
                        'status', 'jobs_confirmed_terminal', 'tool_returned', 'dispatch_phase', 'started_at')
     identity = {key: copy.deepcopy(node.get(key)) for key in identity_fields}
@@ -80,7 +89,7 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
         visible = runtime.snapshot()
         current_node = visible.get('nodes', {}).get(step_id, {})
         if (runtime.main is not main or main.goal_contract.to_dict() != goal
-                or getattr(main, '_api_turn_id', None) != turn
+                or not turn_current()
                 or main._awaiting_plan_approval or main._pending_workflow_patch
                 or (expected_token is not None and expected_token != token)
                 or (control_valid is not None and (not callable(control_valid) or control_valid() is not True))

@@ -177,3 +177,38 @@ def test_readonly_inspection_does_not_authorize_or_require_other_branch_rebasing
     from agents.cdft_partial_recovery import prove_completed_attempt
     with pytest.raises(ValueError):
         prove_completed_attempt(rt.snapshot(),'cdft',rt.root,rt.main.goal_contract.to_dict(),{'42':rt.job_watch.get('42')})
+
+
+@pytest.mark.parametrize("change", ["turn_end", "background", "user", "interrupt", "actor", "main", "legacy"])
+def test_native_owner_inspection_survives_only_background_turn_churn(partial_cdft, monkeypatch, change):
+    from types import SimpleNamespace
+    from agents.workflow_user_control import advance_user_control, bind_api_workflow_control
+    from agents.report_recovery import _OwnedFiles
+    rt, work, calls, _ = partial_cdft
+    main = rt.main
+    main._api_turn_id = "before"
+    conv = SimpleNamespace(username=rt.username, conv_id=rt.conv_id, session=main)
+    if change != "legacy":
+        bind_api_workflow_control(conv, main)
+    token = rt.snapshot()["nodes"]["cdft"]["token"]
+    read = _OwnedFiles.read
+    def race(self, path, **kwargs):
+        result = read(self, path, **kwargs)
+        if str(path).endswith("/hr.dat"):
+            if change == "user":
+                advance_user_control(conv)
+            elif change == "actor":
+                conv.session = None
+            elif change == "interrupt":
+                conv.interrupt_requested = True
+            else:
+                main._api_turn_id = None if change == "turn_end" else "lifecycle:next"
+        return result
+    monkeypatch.setattr(_OwnedFiles, "read", race)
+    if change in ("turn_end", "background"):
+        assert rt.inspect_workflow_result("cdft", expected_token=token)["status"] == "inspected"
+        assert main._api_turn_id != "before"
+    else:
+        with pytest.raises(ValueError):
+            rt.inspect_workflow_result("cdft", expected_token=None if change=="main" else token)
+    assert len(calls) == 1
