@@ -3465,3 +3465,27 @@ def _parallel_native_result(template, work, gas):
         shutil.copytree(template / directory, work / directory)
     (work / 'results.csv').write_text(
         f'MOF,{gas}_density_mol_L,{gas}_henry_mol_L_atm\na,1.2,1.3\n')
+
+
+@pytest.mark.parametrize('same_approval', [True, False])
+def test_activation_recovery_racing_foreground_commit(factory, tmp_path, monkeypatch, same_approval):
+    rt = approved_activation_upgrade(factory, tmp_path)
+    before = rt.snapshot()
+    def foreground_won(version, **kwargs):
+        with json_transaction(rt.store.path) as data:
+            workflow = data['workflows'][rt.workflow_id]
+            goal = rt.main.goal_contract.to_dict()
+            if not same_approval:
+                goal['parameters']['temperature_K'] = 333
+            workflow.update(plan_version=version, goal_contract=goal, status='active')
+        raise ValueError('activation changed before commit')
+    monkeypatch.setattr(rt, 'start', foreground_won)
+    rt._recover_approved_activation(before)
+    current = rt.snapshot()
+    assert current['nodes'] == before['nodes']
+    recovery = current['activation_recovery']
+    assert recovery['status'] == ('activated' if same_approval else 'blocked')
+    if same_approval:
+        assert recovery['details']['no_additional_dispatch']
+    blocked = [e for e in current['outbox'].values() if e['kind'] == 'activation_blocked']
+    assert len(blocked) == (0 if same_approval else 1)

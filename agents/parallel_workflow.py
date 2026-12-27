@@ -1153,11 +1153,21 @@ class WorkflowStore:
             attempt = data.get('activation_recoveries', {}).get(workflow_id, {}).get(proof['key'], {})
             if attempt.get('token') != proof['token'] or attempt.get('status') != 'attempting':
                 return False
-            attempt.update(status=status, finished_at=time.time(), details=copy.deepcopy(details))
             workflow = data.get('workflows', {}).get(workflow_id, {})
-            if (workflow.get('username'), workflow.get('conv_id')) == tuple(proof['owner']):
+            owner_matches = (workflow.get('username'), workflow.get('conv_id')) == tuple(proof['owner'])
+            current = workflow.get('plan_version')
+            # The foreground apply and the restart reconciler may race. A
+            # failed reservation is not a blocked plan if the exact approval
+            # is already installed. Recheck under the same transaction.
+            if (status == 'blocked' and owner_matches and current == attempt['approved_plan_version']
+                    and _approval_digest(workflow.get('goal_contract') or {}) == attempt['approval_sha256']
+                    and workflow.get('status') in {'active', 'completed'} and not workflow.get('user_paused')):
+                status = 'activated'
+                details = {'already_activated': True, 'no_additional_dispatch': True}
+            attempt.update(status=status, finished_at=time.time(), details=copy.deepcopy(details))
+            if owner_matches and current in {attempt['from_plan_version'], attempt['approved_plan_version']}:
                 workflow['activation_recovery'] = copy.deepcopy(attempt)
-            return True
+            return status
 
     def recover_resource_review_epoch(self, workflow_id, step_id, token, fingerprint, goal, username, conv_id):
         """Queue one new infrastructure review, never a scientific resubmission."""
@@ -2718,7 +2728,11 @@ class ParallelWorkflow:
         except Exception as error:
             details = {'error': str(error)[:1200], 'exception_type': type(error).__name__,
                        'no_serial_fallback': True, 'approved_plan_version': claimed['approved_plan_version']}
-            self.store.finish_approved_activation(self.workflow_id, claimed, 'blocked', details)
+            outcome = self.store.finish_approved_activation(self.workflow_id, claimed, 'blocked', details)
+            if outcome != 'blocked':
+                # The foreground path owns display and dispatch. Re-read on
+                # the next tick instead of launching a competing repair.
+                return True
             self._emit('activation_blocked', {**details, 'activation_proof': claimed,
                 'requires_user': False,
                 'next_action': 'Repair the recorded activation guard or approve a revised plan; no speculative dispatch occurred.'},
