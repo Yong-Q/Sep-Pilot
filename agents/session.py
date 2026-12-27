@@ -2096,6 +2096,8 @@ class Session:
             'observed evidence, validation results and remaining limitations; never claim a '
             'proposed change is applied. Existing scientific approval remains unchanged.'),
             functions=[_tool(name) for name in sorted(allowed)], model=PATCHER.model, max_turns=3)
+        from .project_skills import event_guidance
+        role.instructions += event_guidance(event, self.registry)
         self.current_agent = role
         start = len(self.memory.tool_call_log)
         self.messages.append({'role': 'user', 'content': '[NATIVE FAILURE REPAIR STAGE]\n' +
@@ -2179,6 +2181,9 @@ class Session:
         event = patch_handoff_view(self, event)
         from .defns import SUPERVISOR
         self.current_agent = SUPERVISOR
+        self._review_skill_tool = None
+        if event.get('kind') in {'worker_failed', 'worker_failure_recovery', 'worker_validation_failed'}:
+            self._review_skill_tool = (event.get('payload', {}).get('failed_call') or {}).get('tool') or 'diagnose_job'
         self.messages.append({'role': 'user', 'content': '[生命周期事件]\n' + json.dumps(event, ensure_ascii=False, default=str)})
         start = len(self.memory.tool_call_log)
         verification_tools = set(event.get('payload', {}).get('verification_tools', []))
@@ -3959,26 +3964,6 @@ class Session:
         self.context["messages_count"] = len(self.messages)
         self.context["tool_calls_count"] = len(self.memory.tool_call_log)
 
-    def _create_custom_tool(self, tool_name: str, description: str, parameters: Dict) -> bool:
-        """Create a custom tool dynamically.
-
-        This allows agents to create new tools when needed.
-        """
-        try:
-            # Create a simple function that returns a placeholder
-            def custom_tool(**kwargs):
-                return f"Custom tool '{tool_name}' executed with parameters: {kwargs}"
-
-            custom_tool.__name__ = tool_name
-            custom_tool.__doc__ = description
-
-            # Add to registry (simplified - in real implementation, would add to ToolRegistry)
-            print(f"  🔧 Created custom tool: {tool_name}", flush=True)
-            return True
-        except Exception as e:
-            print(f"  ⚠️ Failed to create custom tool: {e}", flush=True)
-            return False
-
     def _trim_messages(self, messages: List[Dict], max_tokens: int = 80000) -> List[Dict]:
         """Trim messages to fit within token budget, preserving system/user first messages
         and most recent messages. Based on AutoGen's middle-removal pattern.
@@ -4180,6 +4165,9 @@ class Session:
                                                 {"completed_membrane_steps": len(packet["records"])})
         mailbox = self._lifecycle_store.snapshot() if self._lifecycle_store else {}
         live_context = self._handoff_context(agent.name)
+        from .project_skills import context_view, project
+        cards, suggested_schemas = project(self, agent, runtime)
+        live_context += context_view(cards)
         if agent.name == 'lead-orchestrator' and (self._pending_workflow_patch or self.context.get('withdrawn_workflow_patches')):
             from .workflow_proposals import proposal_state
             live_context += '\n[CURRENT WORKFLOW CANDIDATES: diagnostic, not authorization]\n'+json.dumps(proposal_state(self),ensure_ascii=False)
@@ -4227,8 +4215,10 @@ class Session:
                                   (self.context.get('workflow_draft') or {}).get('nodes', [])
                                   if isinstance(node.get('tool'), str)})
             from .membrane import ADAPTERS
-            if not draft_tools and set(self.goal_contract.gases) == {"C2H4", "C2H6"}:
-                draft_tools = sorted(ADAPTERS)
+            if not draft_tools:
+                draft_tools = [definition['name'] for definition in suggested_schemas]
+                if any(c['id'] == 'membrane-design' for c in cards):
+                    draft_tools = sorted(set(draft_tools) | set(ADAPTERS))
             schemas = []
             for name in draft_tools:
                 definition = self.registry.get(name)
@@ -4381,6 +4371,8 @@ class Session:
         trimmed, history_compaction = compact_state_snapshots(self._json_safe(trimmed),
             evidence_root=self._evidence_root, project_root=self.config.project_root)
         history_compaction['control_receipts'] = control_compaction
+        if cards:
+            history_compaction['project_skills'] = {c['id']: c['sha256'] for c in cards}
         if self._lifecycle_store:
             trimmed, compacted_events = compact_lifecycle_events(trimmed,
                 mailbox.get('events', {}),
@@ -5526,7 +5518,7 @@ class Session:
 
                 _is_coordination_tool = tc.name in {
                     "discover_forcefield", "inspect_forcefield",
-                    "get_tool_schema", "inspect_runtime",
+                    "discover_skills", "get_tool_schema", "inspect_runtime",
                     "task_line_query", "task_line_update", "check_job",
                     "list_my_jobs", "diagnose_job", "recovery_state", "prepare_retry", "accept_recovered_result", "lifecycle_state", "propose_workflow_patch", "apply_workflow_patch", "discard_workflow_patch", "request_user_decision", "reconcile_watched_job", "execute_workflow", "message_workflow_node", "resolve_local_workflow_write", "retarget_queued_job", "cancel_watched_job", "revalidate_workflow_node_outputs","finish_workflow_node", "requeue_local_preparation", "prepare_cdft_partial_recovery",
                 }
@@ -5880,7 +5872,9 @@ class Session:
                 # Use original func_map for handoff calls (in case agent changes mid-batch)
                 _use_map = _original_func_map if tc.name.startswith('handoff_to_') else func_map
                 func = _use_map.get(tc.name)
+                from .project_skills import session_discover
                 session_bindings = {
+                    'discover_skills': lambda **params: session_discover(self, **params),
                     'handoff_to_operations':self._delegate_operations,
                     'record_workflow_draft': self._record_workflow_draft,
                     'task_line_query': self._task_line_query,

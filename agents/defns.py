@@ -103,6 +103,7 @@ requeue_local_preparation = _tool('requeue_local_preparation')
 prepare_cdft_partial_recovery = _tool('prepare_cdft_partial_recovery')
 cancel_watched_job = _tool('cancel_watched_job')
 get_tool_schema = _tool('get_tool_schema')
+discover_skills = _tool('discover_skills')
 inspect_runtime = _tool('inspect_runtime')
 inspect_workflow_result = _tool('inspect_workflow_result')
 discover_forcefield = _tool('discover_forcefield')
@@ -117,13 +118,14 @@ reconcile_watched_job = _tool('reconcile_watched_job')
 # General-purpose file/shell tools — every agent gets these as base capability
 _GENERAL_TOOLS = [read_file, read_scientific_document, write_file, run_bash, grep_search, inspect_path, inspect_run,
                   find_cif, download_scientific_file, analyze_diffusion_msd,
-                  get_tool_schema, inspect_runtime, inspect_workflow_result, check_job, diagnose_job, list_my_jobs, discover_forcefield, inspect_forcefield,
+                  discover_skills, get_tool_schema, inspect_runtime, inspect_workflow_result, check_job, diagnose_job, list_my_jobs, discover_forcefield, inspect_forcefield,
                   validate_framework_charges, convert_physical_units, task_line_query,
                   task_line_update, recovery_state, prepare_retry, accept_recovered_result,
                   lifecycle_state, propose_workflow_patch]
 
 # Shared working rules injected into every agent's instructions.
 _COMMON_RULES = """## 通用基础能力 · ReAct 工作循环 · 反思（所有Agent的底层能力，无需委派）
+若已提供相关技能和工具定义，直接据此规划。能力不明时可用 discover_skills 按目标或工具名查方法与负责角色。仅在需要复用时传 output_format 检索本会话已验证脚本，复读脚本、重新绑定数据和输出，再按正常编排执行。
 ### 文件与命令操作（直接使用，不必找其他Agent）
 - read_file(path, offset, limit) — 查看任意文件内容（分页/截断）
 - write_file(path, content, mode) — 生成/修改文件（自动建目录）。**只能写入项目根目录内**（如 runs/、tmp/、output/），禁止写项目外或覆盖后端源码/配置（会被拒绝并返回原因）
@@ -509,30 +511,9 @@ ADSORPTION = Agent(
 
 ## 工具使用指南
 
-### 链条工具（推荐用于多步骤计算）
-- Henry系数链条: run_henry_chain(material=..., gas=..., temperature=...)
-  自动执行：查找CIF → 检查/赋电荷 → 计算Henry系数
-- 等温线链条: run_isotherm_chain(material=..., gas=..., pressures=..., temperature=...)
-  自动执行：查找CIF → 检查/赋电荷 → GCMC计算 → 等待完成
-
-### 单步工具
-- 单结构等温线: run_gcmc_isotherm(cif=..., gas=..., temperature=..., pressures=...)
-- 批量筛选: run_gcmc_batch(cif_dir=..., gas=...)
-- Henry系数: run_henry(cif=..., gas=...)
-- Framework MD relaxation: run_md_optimize(cif_path=..., mode='md', temperature=...)；它不是客体扩散工具，不接受 gas，也不产 MSD 轨迹
-- TST扩散: run_string_tst(cif=..., gas=...)
-- 外部势场: run_external_potential(cif=..., potential=...)
-- 孔隙分析: run_pore_analysis(cif=...)
-
-## 文献查询（重要！）
-在开始计算前，用 query_literature 查询：
-1. 目标材料的已知实验数据（用于对比验证）
-2. 推荐的计算参数（温度、力场、周期数）
-3. 已有的计算结果（避免重复工作）
-
-示例查询：
-- "Ni-MOF-74 CO2 adsorption isotherm experimental"
-- "MOF-5 GCMC simulation parameters UFF"
+只使用当前注册表中的接口。需要查适用场景时用 discover_skills，精确参数以 get_tool_schema 为准。
+run_md_optimize 用于框架弛豫，不能从其输出假设已有客体 MSD 轨迹。run_xtb_optimize 用于已准备的小分子结构。
+仅当用户需要文献或科学比较需要来源时查询文献，保留实际查阅的来源。
 
 ## 参数选择（热力学参数必须用户定，技术参数可自行判断）
 - **温度/压力范围等热力学参数**（temperature、pressures、p_min/p_max）：**用户指定则用用户的；未指定且用户未授权'你自己定'时，绝对不得自行补**——必须先向用户询问或建议由用户定。用户说"你推荐/你自己定"时，可用 query_literature 查文献给出推荐值，但**必须等用户确认后才能提交计算**。禁止擅自用文献默认值（如 298K）直接提交作业。
@@ -545,22 +526,18 @@ ADSORPTION = Agent(
 1. **提交后**：用 check_job(job_id=..., work_dir=...) 确认作业真的在运行，而不是立即 CANCELLED/FAILED
 2. **任务失败时**（作业 CANCELLED/FAILED/TIMEOUT，或输出目录为空）：立即用 **diagnose_job(job_id=..., work_dir=...)** 诊断
 3. diagnose_job 会给出基于 RASPA 错误签名的**具体原因**（力场参数缺失 / 分子定义文件缺失 / CIF 解析错误 / 截断半径 / 内存不足等）和修复方案
-4. 根据原因修复参数后重试（最多重试2次），例如：
-   - 力场缺参数 → 换 GenericMOFs / 清理 CIF 的 PACMAN 后缀原子
-   - 分子 .def 缺失（如 TraPPE/CH4.def 不存在）→ 换用已安装分子或安装 .def
-   - 超时 → 减少 cycles / 压力点，或分点提交
-5. 重试仍失败 → 如实告知用户原因和替代方案，**绝不要编造数据**
-6. 验证成功：RASPA 的详细日志在 P_*/Output/System_0/*.data（含 "Average loading absolute" 与 "Simulation finished"）；run.log 只含 CIF 前导 ~358B 属 stdout 缓冲正常行为，**不要**因 run.log 短而判失败。以 .data 中非零 loading 为准
+4. 保留用户指定的气体、力场、循环次数和压力点。先核对失败作业与输入，按当前授权修复，取得重试凭据后再派发。
+5. 用真实的 RASPA 输出和完成标志核对结果。区分零吸附量、未收敛、缺失和失败。
 
 ## 输出要求
 - 结果数据表格
-- 与文献对比
+- 仅在任务要求且有实际查阅的可靠文献时比较
 - 物理意义解释
 - 若某个任务最终失败，必须在报告中明确标注"该数据不可用"而非给出虚假数字""",
     functions=[
         find_cif, query_literature, inspect_path,
         run_gcmc_isotherm, run_gcmc_batch, run_henry,
-        run_pore_analysis, run_md_optimize, run_string_tst, run_external_potential,
+        run_pore_analysis, run_md_optimize, run_xtb_optimize, run_string_tst, run_external_potential,
         expand_cell,
         check_job, diagnose_job, submit_job,
         run_henry_chain, run_isotherm_chain,
@@ -589,8 +566,8 @@ ANALYST = Agent(
 ## When to use which tool
 - Classical cDFT input generation: run_cdft(cif_path=... or cif_dir=..., action='inputs', gas=... or gases=[...]); this does not calculate electronic structure, assign framework charges, or replace calc_binding_energy
 - Framework charges: run_pacman_charge(cif_dir=..., method='pacmof') — fast CPU ML (DDEC6-trained) default; method='pacman' for precise GPU DDEC6
-- VASP calculation: run_vasp(cif=..., task='single_point')
-- Binding energy: calc_binding_energy(cif=..., gas=...)
+- VASP calculation: run_vasp(action='submit', work_dir=...) with a prepared input directory
+- Binding energy: calc_binding_energy(cif_path=..., gas=...)
 - Feature extraction: extract_features(cif_dir=...)
 - ML training: ml_train(data_csv=真实特征标签表, target=标签列, model_type='RF'|'GBR'|'Ridge', output_dir=session内新目录) — **必须用此工具训练模型，不要自己写代码**。缺数据、缺标签或样本不足会明确失败，不补造标签；用户明确提供的工程 fixture 必须保留 synthetic_fixture 来源，不能冒称科学验证；保存原生 model.json、模型卡和来源分区指标；返回提交回执后先用 ml_inspect_result 核对真实终态
 - 本站表格模型预测: ml_predict(model_dir=..., cif_path=...) — **必须用此工具预测，不要自己写代码**
@@ -619,7 +596,7 @@ ANALYST = Agent(
 
 ### 2. 数据真实性验证
 - 特征必须从CIF文件计算（非随机数）
-- 使用verify_data_authenticity检查数据来源
+- 依据原生文件、输入凭据和计算记录核对数据来源
 - 如果发现随机数据，必须从CIF重新计算
 
 ### 3. 结论可靠性验证
@@ -635,7 +612,7 @@ ANALYST = Agent(
 - ❌ 不能跳过验证步骤
 - ❌ 不能报告未验证的结论
 - ❌ 不能使用硬编码公式替代ML模型
-- Pore analysis: run_pore_analysis(cif=...)
+- Pore analysis: run_pore_analysis(cif_path=...)
 - Supercell expansion: expand_cell(cif_dir=..., cutoff=...) — expand CIFs so min(a,b,c) > 2×cutoff
 
 ## cDFT 前置审计（run_cdft 会自动执行，但你要知道并配合）
@@ -821,7 +798,7 @@ PATCHER = Agent(
 - 不要为了"显得做了事"而过度改动；最小修复 + 验证通过即收尾。""",
     functions=[
         read_file, write_file, run_bash, grep_search, inspect_path,
-        check_job, inspect_runtime, get_tool_schema, restart_backend, run_project_regressions, build_project_frontend,
+        discover_skills, check_job, inspect_runtime, get_tool_schema, restart_backend, run_project_regressions, build_project_frontend,
     ],
     max_turns=20,
     skill_files=[".claude/skills/software-delivery/SKILL.md"],
@@ -839,7 +816,7 @@ OPERATIONS = Agent(
 已完成结果保留，仅修受影响分支。代码接口缺陷委派patcher，使用现有诊断、验证与重试许可，不绕过恢复账本。
 你拥有应用控制面权限，调用仍受原生用户/会话/目标/回执校验。科学计算由批准的执行节点提交，科学验收和最终交付交回主chat。
 完成或遇到需要改变科学范围的决定时，带真实操作回执交回主chat。''',
-    functions=[task_line_query,recovery_state,lifecycle_state,inspect_runtime,resource_health,
+    functions=[discover_skills,task_line_query,recovery_state,lifecycle_state,inspect_runtime,resource_health,
         assess_job_resources,check_job,diagnose_job,list_my_jobs,read_file,grep_search,get_tool_schema,
         cancel_watched_job,retarget_queued_job,reconcile_watched_job,propose_workflow_patch,
         apply_workflow_patch,discard_workflow_patch,revalidate_workflow_node_outputs,

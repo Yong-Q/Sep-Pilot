@@ -25,7 +25,7 @@ from .state_io import json_transaction, write_checkpoint, compact_checkpoint_evi
 from .workflow_patch import patched_graph
 from .output_contract import output_path, artifact_fact
 
-READ_ONLY = frozenset({'lookup_membrane_seed', 'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
+READ_ONLY = frozenset({'discover_skills', 'lookup_membrane_seed', 'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
 KINDS = {'generate_structure': 'structures', 'run_pacman_charge': 'charged',
     'stage_cif_subset': 'structures', 'analyze_gcmc_screening': 'gcmc_analysis',
     'run_henry': 'gcmc', 'run_gcmc_isotherm': 'gcmc', 'run_gcmc_batch': 'gcmc',

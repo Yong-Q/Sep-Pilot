@@ -21,7 +21,7 @@ import csv
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from . import slurm, membrane
+from . import slurm, membrane, project_skills
 from .config import AgentConfig, get_config
 from .ml_templates import build_ml_template, plan_active_learning, native_dataset_planner_mismatch
 from typing import Any, Callable, Dict, List, Optional
@@ -3176,6 +3176,7 @@ def _exec_ml_active_learning_plan(p: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _SCHEMAS = {
+    project_skills.TOOL_NAME: project_skills.SCHEMA,
     'read_result_guidance': {
         "description":"Read hash-verified local Nature figure/writing guidance on demand. Empty request lists routers; load only needed files, not all references. No execution authority.",
         "schema":{"type":"object","properties":{"paths":{"type":"array","maxItems":8,"uniqueItems":True,"items":{"type":"string"}}}}},
@@ -5144,6 +5145,8 @@ def _build_default_registry() -> ToolRegistry:
                    'ml_active_learning': {'gas', 'temperature'}}
     for name, schema_info in _SCHEMAS.items():
         executor = _EXECUTORS.get(name)
+        if name == project_skills.TOOL_NAME:
+            executor = lambda params: project_skills.discover(registry, **params)
         if executor is None:
             continue
         schema = copy.deepcopy(schema_info['schema'])
