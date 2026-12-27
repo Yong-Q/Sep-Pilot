@@ -16,14 +16,17 @@ TaskLine 提供一条**持久化、可查询的任务线**：
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
+import stat
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from .slurm import normalize_job_id
+from .workflow_snapshot_cache import _identity
 from typing import Any, Dict, List, Optional
 
 LINE_FILE = os.environ.get('BIMEM_TASK_LINE_FILE') or str(Path(__file__).resolve().parents[1] / 'data' / 'state' / 'task_lines.json')
@@ -42,30 +45,68 @@ class TaskLineStore:
     """Persistent store of pipeline task lines."""
 
     def __init__(self, file_path: str = ""):
-        self._file = file_path or LINE_FILE
+        self._file = os.fspath(file_path or LINE_FILE)
+        self._read_identity = None
         self._lines: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.RLock()
-        self._load()
+        self._load(read_only=True)
 
     # ── persistence ────────────────────────────────────────────────
-    def _load(self) -> None:
+    def _sources(self):
+        """Inspect both the primary file and any eligible legacy overlay."""
+        paths = [self._file]
+        if self._file == LINE_FILE and not os.environ.get('BIMEM_TASK_LINE_FILE'):
+            paths.append(LEGACY_LINE_FILE)
+        sources = []
+        for path in paths:
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f'task line source is not a regular file: {path}')
+            if not sources or info.st_mtime > sources[0][1]:
+                sources.append((path, info.st_mtime, _identity(info)))
+        return sources
+
+    def _load(self, *, read_only=False) -> None:
+        source = self._file
+        # Writers always reload under the process lock. Their mutable objects
+        # must never serve as cached reads, including after failed commits.
+        if not read_only:
+            self._read_identity = None
         try:
-            source = self._file
-            if self._file == LINE_FILE and not os.environ.get('BIMEM_TASK_LINE_FILE') and not os.path.isfile(source):
-                source = LEGACY_LINE_FILE
-            if os.path.isfile(source):
-                d = json.loads(Path(source).read_text())
-                if isinstance(d, dict):
-                    self._lines = d
-                    if (self._file == LINE_FILE and not os.environ.get('BIMEM_TASK_LINE_FILE') and source == self._file and os.path.isfile(LEGACY_LINE_FILE)
-                            and os.path.getmtime(LEGACY_LINE_FILE) > os.path.getmtime(self._file)):
-                        legacy = json.loads(Path(LEGACY_LINE_FILE).read_text())
-                        for key, value in legacy.items():
-                            if key not in d or str(value.get('updated_at', '')) >= str(d[key].get('updated_at', '')):
-                                self._lines[key] = value
+            for _ in range(3):
+                sources = self._sources()
+                if read_only and self._read_identity == sources:
+                    return
+                self._read_identity = None
+                lines = {}
+                for index, (source, _, identity) in enumerate(sources):
+                    with open(source, encoding="utf-8") as stream:
+                        if _identity(os.fstat(stream.fileno())) != identity:
+                            break
+                        raw = stream.read()
+                        if _identity(os.fstat(stream.fileno())) != identity:
+                            break
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        raise ValueError('task line file must contain a JSON object')
+                    if index == 0:
+                        lines = data
+                    else:
+                        for key, value in data.items():
+                            if key not in lines or str(value.get('updated_at', '')) >= str(lines[key].get('updated_at', '')):
+                                lines[key] = value
                 else:
-                    raise ValueError('task line file must contain a JSON object')
+                    if sources == self._sources():
+                        self._lines = lines
+                        if read_only:
+                            self._read_identity = sources
+                        return
+            raise ValueError('task line files changed repeatedly during load')
         except Exception as error:
+            self._read_identity = None
             raise RuntimeError(f'task line load failed; preserving source file {source}: {error}') from error
 
     def _save(self) -> None:
@@ -86,7 +127,7 @@ class TaskLineStore:
             raise RuntimeError(f'task line commit failed: {self._file}: {error}') from error
 
     @contextmanager
-    def _process_guard(self):
+    def _process_guard(self, *, read_only=False):
         """Cross-process guard for the JSON store (Linux deployment)."""
         lock_path = self._file + ".lock"
         Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +136,7 @@ class TaskLineStore:
             import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             # Other workers may have committed since this process last loaded.
-            self._load()
+            self._load(read_only=read_only)
             yield
         finally:
             try:
@@ -367,25 +408,25 @@ class TaskLineStore:
 
     # ── query (any agent/tool can call) ────────────────────────────
     def get_line(self, line_id: str, username=None, conv_id=None) -> Optional[Dict[str, Any]]:
-        with self._lock, self._process_guard():
+        with self._lock, self._process_guard(read_only=True):
             username, conv_id = _scope(username, conv_id)
             key = self._scoped_key(str(line_id), username, conv_id)
             line = self._lines.get(key)
             if username and (line or {}).get('username') != username: return None
             if conv_id and (line or {}).get('conv_id') != conv_id: return None
-            return json.loads(json.dumps(line)) if line else None
+            return copy.deepcopy(line) if line else None
 
     def get_by_conv(self, conv_id: str, username=None) -> List[Dict[str, Any]]:
-        with self._lock, self._process_guard():
+        with self._lock, self._process_guard(read_only=True):
             if username is None: username = _scope()[0]
-            return [json.loads(json.dumps(l))
+            return [copy.deepcopy(l)
                     for l in self._lines.values() if l.get("conv_id") == conv_id and (not username or l.get('username') == username)]
 
     def get_by_job(self, job_id: str) -> List[Dict[str, Any]]:
         job_id = str(job_id)
         _norm = normalize_job_id(job_id)
-        with self._lock, self._process_guard():
-            return [json.loads(json.dumps(l))
+        with self._lock, self._process_guard(read_only=True):
+            return [copy.deepcopy(l)
                     for l in self._lines.values()
                     if any(job_id in (st.get("job_ids") or []) or
                            _norm in (st.get("job_ids") or []) or
@@ -413,8 +454,8 @@ class TaskLineStore:
                 + "\n".join(rows) if rows else f"[TaskLine] {line_id} 空")
 
     def all_lines(self) -> List[Dict[str, Any]]:
-        with self._lock, self._process_guard():
-            return [json.loads(json.dumps(l)) for l in self._lines.values()]
+        with self._lock, self._process_guard(read_only=True):
+            return [copy.deepcopy(l) for l in self._lines.values()]
 
 
 # Global singleton
