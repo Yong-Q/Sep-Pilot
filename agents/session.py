@@ -1075,6 +1075,15 @@ class Session:
         if self._control_source['origin']=='user':
             self._operations_authority=None
 
+    def _current_parameter_instruction(self):
+        source = self._control_source or {}
+        message = self.context.get('last_authenticated_user_input') or {}
+        if (source.get('origin') == 'user' and source.get('turn_id')
+                and message.get('turn_id') == source['turn_id']
+                and message.get('goal_version') == source.get('goal_version') == self.goal_contract.version):
+            return message.get('text')
+        return None
+
     def _has_workflow_control_authority(self):
         from .control_policy import controller_authorized
         from .watch_context import get_context
@@ -1602,7 +1611,8 @@ class Session:
         # main model to apply, not automatically turned into another user veto.
         from .workflow_patch import operational_patch
         from .requested_parameters import requested_parameter_patch
-        parameter_edit = requested_parameter_patch(line.get('steps', []), changes, self.goal_contract, self.config.project_root)
+        parameter_edit = requested_parameter_patch(line.get('steps', []), changes, self.goal_contract,
+            self.config.project_root, current_message=self._current_parameter_instruction())
         # A typed user constraint already authorizes its exact parameter delta.
         # A background observer cannot create a human control turn, and unrelated
         # scientific changes still follow ordinary plan negotiation.
@@ -1801,7 +1811,7 @@ class Session:
             from .requested_parameters import requested_parameter_patch
             latest = get_store().get_line(self._current_line_id)
             fresh = requested_parameter_patch(latest.get('steps', []), patch['changes'],
-                                               self.goal_contract, self.config.project_root)
+                self.goal_contract, self.config.project_root, current_message=self._current_parameter_instruction())
             source = self._control_source or {}
             if (not source.get('turn_id') or source.get('turn_id') != parameter_edit.get('control_turn_id')
                     or source.get('goal_version') != self.goal_contract.version or not fresh
@@ -6583,7 +6593,8 @@ class Session:
             self.current_agent = ORCHESTRATOR
         from .goal_contract import _is_automated_message
         if not _is_automated_message(_goal_text):
-            self.context['last_authenticated_user_input'] = {'text': _goal_text, 'goal_version': self.goal_contract.version, 'time': time.time()}
+            self.context['last_authenticated_user_input'] = {'text': _goal_text, 'goal_version': self.goal_contract.version,
+                'time': time.time(), 'turn_id': (self._control_source or {}).get('turn_id')}
         _after_constraints = (
             tuple(self.goal_contract.gases), self.goal_contract.method,
             json.dumps(self.goal_contract.parameters, sort_keys=True, default=str),

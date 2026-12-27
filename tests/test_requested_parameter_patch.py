@@ -156,3 +156,49 @@ def test_formal_completed_node_is_not_downgraded_by_older_failed_job_history(tmp
         current=next(n for n in store.get_line('c')['steps'] if n['step_id']=='generate')
         assert current['status']=='completed' and current['done'] is True
     finally:clear_context()
+
+
+def _inventory_edit():
+    from agents.membrane import DESIGN
+    before = dict(step_id='edit', agent='analyst', tool=DESIGN, depends_on=['inventory'],
+                  arguments=dict(edit='remove_F', input_path='/owned/list.json', seed_count=3,
+                                 top_k=1, output_dir='/owned/edits'), expected_outputs=['result.json'])
+    change = dict(operation='upsert', step_id='edit', node=copy.deepcopy(before))
+    change['node']['arguments']['seed_count'] = 1
+    goal = GoalContract.from_user_message('直接执行设计')
+    goal.execution_authorized = True
+    return before, change, goal
+
+
+@pytest.mark.parametrize('message', ['只取一个种子，直接继续。', '请仅选1个种子，立即执行。',
+    'Use only 1 seed and proceed now.', 'Reduce the seed count to 1, continue now.'])
+def test_exact_reduction_of_pending_inventory_consumer(message):
+    before, change, goal = _inventory_edit()
+    proof = requested_parameter_patch([before], [change], goal, current_message=message)
+    assert proof['changes'] == [dict(step_id='edit', argument='seed_count', before=3, after=1,
+                                    goal_field='seed_count')]
+
+
+@pytest.mark.parametrize('message', [None, '改为1个种子，等待确认后直接执行', '减少到2个种子，直接继续',
+    '只选一个种子，是否直接继续？', '只取一个种子', '不要只选一个种子，直接执行', 'Use only 1, proceed now.',
+    '只取一个种子或者仅选两个种子，直接推进。'])
+def test_other_text_cannot_authorize_seed_count(message):
+    before, change, goal = _inventory_edit()
+    assert not requested_parameter_patch([before], [change], goal, current_message=message)
+
+
+def test_only_current_human_turn_can_authorize_downstream_reduction():
+    from types import SimpleNamespace
+    from agents.session import Session
+    before, change, goal = _inventory_edit()
+    source = dict(origin='user', turn_id='new', goal_version=goal.version)
+    message = dict(text='只取一个种子，直接继续', goal_version=goal.version, turn_id='old')
+    session = SimpleNamespace(goal_contract=goal, _control_source=source,
+                              context={'last_authenticated_user_input': message})
+    assert Session._current_parameter_instruction(session) is None
+    message['turn_id'] = 'new'
+    assert Session._current_parameter_instruction(session) == message['text']
+    source['origin'] = 'system'
+    assert Session._current_parameter_instruction(session) is None
+    change['node']['arguments']['edit'] = 'CF3_to_CH3'
+    assert not requested_parameter_patch([before], [change], goal, current_message=message['text'])

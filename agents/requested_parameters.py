@@ -5,6 +5,7 @@ The normal compiler, output contracts, running-job leases and goal guards remain
 responsible for validating and applying a complete candidate DAG.
 """
 import copy
+import re
 
 from .workflow_patch import operational_patch
 
@@ -70,7 +71,40 @@ def parameter_reconciliation(goal, runtime=None):
             'status': 'goal_plan_mismatch', 'applied': False, 'differences': differences}
 
 
-def requested_parameter_patch(existing_steps, changes, goal, project_root=None):
+def _requested_seed_reduction(message, before, existing_steps):
+    """Bind an unambiguous reduction to the only pending inventory consumer.
+
+    This affects a specific downstream step, not the inventory or other jobs.
+    Never infer a target from an earlier instruction or an assistant message.
+    """
+    from .membrane import DESIGN
+    if (not isinstance(message, str) or not message or before.get('tool') != DESIGN or not (before.get('arguments') or {}).get('input_path')
+            or not before['arguments'].get('edit') or before['arguments'].get('list_seeds')
+            or sum(n.get('tool') == DESIGN and bool((n.get('arguments') or {}).get('input_path'))
+                   for n in existing_steps) != 1):
+        return None
+    if re.search(r'不(?:要|准|许|应|可|能|用)|禁止|别|能否|是否|如果|假设|或者|还是|'
+                 r'先等|暂停|等待|确认后|[?？“”"\x60]|\b(?:not|if|or|could|would|wait|pause)\b', message, re.I):
+        return None
+    patterns = (
+        r'(?:只取|仅取|只选|仅选|只用|仅用|减少到|减至|改为|改成|调整为)\s*([1-9]|10|[一二两三四五六七八九十])\s*个?种子',
+        r'\b(?:use only|select only)\s+(10|[1-9])\s*seeds?\b',
+        r'\breduce(?: the)? seed count to\s+(10|[1-9])(?=\s*[,.;]|$)',
+    )
+    matches = [value for pattern in patterns for value in re.findall(pattern, message, re.I)]
+    if len(matches) != 1 or not re.search(
+            r'直接(?:继续|执行|推进)|立即(?:执行|继续)|\b(?:proceed|continue|execute)\s+(?:now|directly)\b',
+            message, re.I):
+        return None
+    raw = matches[0].replace('两', '二')
+    target = int(raw) if raw.isdigit() else '一二三四五六七八九十'.index(raw) + 1
+    prior = before['arguments'].get('seed_count', 1)
+    if type(prior) != int or not 1 <= target < prior:
+        return None
+    return target
+
+
+def requested_parameter_patch(existing_steps, changes, goal, project_root=None, *, current_message=None):
     old = {node['step_id']: node for node in existing_steps}
     reset = copy.deepcopy(changes)
     proof = []
@@ -100,12 +134,18 @@ def requested_parameter_patch(existing_steps, changes, goal, project_root=None):
                 field = 'temperature_K'
             elif argument in {'n_structures', 'max_atoms'} and after.get('tool') == 'generate_structure':
                 field = argument
+            elif argument == 'seed_count' and after.get('tool') == 'ml_membrane_design':
+                field = argument
             if field is None:
                 continue  # The remaining edit must pass the operational check.
             expected = goal.parameters.get(field)
+            if field == 'seed_count':
+                if len(changes) != 1 or not goal.execution_authorized:
+                    return None
+                expected = _requested_seed_reduction(current_message, before, existing_steps)
             if expected is None or isinstance(expected, (list, dict, bool)) or args.get(argument) != expected:
                 return None
-            if field in {'cycles', 'n_structures', 'max_atoms'} and (
+            if field in {'cycles', 'n_structures', 'max_atoms', 'seed_count'} and (
                     type(args.get(argument)) is not int or args[argument] <= 0):
                 return None
             proof.append({'step_id': change['step_id'], 'argument': argument,
