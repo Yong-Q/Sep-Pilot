@@ -651,11 +651,18 @@ class GoalContract:
         if not is_approval or len(text) > 30:
             self.directives.append(text)
             self.directives = self.directives[-24:]
-        if explicit_change or (explicit_task and (new_gases or new_method or (is_direct and not self.approved_nodes))):
+        # A ranking directive changes the downstream objective even when the user
+        # keeps the original scientific scope. Never use it to alter gas/method
+        # extraction or to grant execution authority.
+        csv_revision = False
+        if self.approved_nodes and text != self.active_goal:
+            from .csv_export_edit import requested_csv_revision
+            csv_revision = requested_csv_revision(text, self.approved_nodes)
+        if csv_revision or explicit_change or (explicit_task and (new_gases or new_method or (is_direct and not self.approved_nodes))):
             # Repeating the existing method while explicitly continuing its
             # original task is chat metadata, not a new scientific version.
             # Any typed science/control change above or new file still advances.
-            resume_metadata = not changed and bool(self.approved_nodes) and scope_preserving_continuation(text,self.approved_nodes)
+            resume_metadata = not csv_revision and not changed and bool(self.approved_nodes) and scope_preserving_continuation(text,self.approved_nodes)
             if not resume_metadata or not scope_preserving_status_review(text,self.approved_nodes):
                 self.active_goal = text
             if not resume_metadata:

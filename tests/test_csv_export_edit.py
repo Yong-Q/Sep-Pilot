@@ -98,3 +98,23 @@ def test_unrelated_changes_stay_in_normal_negotiation(mutation):
     elif mutation == "key_call":
         args["script"] = args["script"].replace("row[1]", "f(row[1])")
     assert not requested_parameter_patch(steps, [change], goal, current_message=REQUEST)
+
+
+def test_replacing_withdrawn_export_target_advances_goal_without_changing_science():
+    _, _, goal = example()
+    goal.approved_plan_version = 1
+    goal.gases = ["C2H4", "C2H6"]
+    goal.parameters = {"temperature_K":298}
+    assert goal.apply_user_message("CSV 改为按 score 降序，导出前 2 条，直接继续。")
+    before = goal.version
+    approved = copy.deepcopy(goal.approved_nodes)
+    update = "撤回旧提案，保留原作业。只修改 CSV 导出，按 amount 降序，保留前 3 条，直接继续。"
+    assert goal.apply_user_message(update)
+    assert goal.active_goal == update and goal.version == before + 1
+    assert goal.directives[-1] == update and goal.approved_nodes == approved
+    assert goal.approved_plan_version == 1 and goal.parameters == {"temperature_K":298}
+    assert goal.gases == ["C2H4", "C2H6"]
+    assert not goal.apply_user_message("继续原来的任务，保持原参数。")
+    assert goal.active_goal == update
+    assert not goal.apply_user_message("CSV 按 amount 降序，保留前 3 条，可以直接继续吗？")
+    assert goal.active_goal == update

@@ -37,6 +37,19 @@ def _requested_order(text, columns):
     return matches[0], direction.lower() in {"降序", "从大到小", "从高到低", "descending"}, int("".join(limits[0]))
 
 
+def requested_csv_revision(text, approved_nodes):
+    """Identify an explicit new ranking target without granting execution rights."""
+    for node in approved_nodes:
+        if node.get("tool") != "run_analysis_sandbox":
+            continue
+        for output in node.get("arguments", {}).get("declared_outputs", []):
+            columns = output.get("required_columns")
+            if (output.get("format") == "csv" and isinstance(columns, list)
+                    and all(isinstance(name, str) for name in columns) and _requested_order(text, columns)):
+                return True
+    return False
+
+
 def _call(statement, name):
     if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
         return None
