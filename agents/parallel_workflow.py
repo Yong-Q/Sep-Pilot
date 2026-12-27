@@ -2805,6 +2805,13 @@ class ParallelWorkflow:
             # The projection may be deferred, but a foreign native plan is
             # never an admissible metadata-reconciliation source.
             raise PermissionError('native task line belongs to a different user/session')
+        # Old chat goals can have the same plan number but new scientific
+        # instructions. Reject those on the snapshot before opening a write
+        # transaction on every workflow. A match still needs the store's
+        # original owner, version, scope and contract checks under lock.
+        from .workflow_execution_identity import metadata_only_goal_revision
+        if not metadata_only_goal_revision(saved, goal):
+            return False
         approved = goal.get('approved_nodes') or []
         incoming = {n['step_id']: n for n in approved}
         projected = [n for n in line.get('steps', [])

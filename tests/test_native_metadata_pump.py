@@ -119,3 +119,29 @@ def test_native_metadata_reconciliation_rechecks_authority_at_commit(factory, tm
     assert state['goal_contract']['version'] != 4
     assert not state.get('goal_reconciliation_history')
     assert state['nodes']['native']['attempt_id'] == before['nodes']['native']['attempt_id']
+
+
+@pytest.mark.parametrize('change', ['new_directive', 'different_scope', 'changed_goal'])
+def test_incompatible_revision_never_opens_shared_write_transaction(factory, tmp_path, monkeypatch, change):
+    rt, _, _ = native_attempt(factory, tmp_path)
+    goal = rt.main.goal_contract
+    goal.version += 1
+    if change == 'new_directive':
+        goal.directives.append('Change the framework force field')
+    elif change == 'different_scope':
+        goal.parameters['pressure'] = 99
+    else:
+        goal.active_goal = 'Use different structures for this run'
+    state = rt.snapshot()
+    assert state['goal_contract']['version'] < goal.version
+    original = rt.store.reconcile_goal
+    monkeypatch.setattr(rt.store, 'reconcile_goal',
+                        lambda *a, **kw: pytest.fail('rejected snapshot entered a shared transaction'))
+    assert not rt._reconcile_native_goal_metadata(state)
+    assert rt.snapshot() == state
+    monkeypatch.setattr(rt.store, 'reconcile_goal', original)
+    # A later real continuation must be able to retry immediately.
+    from agents.goal_contract import GoalContract
+    rt.main.goal_contract = GoalContract.from_dict(state['goal_contract'])
+    rt.main.goal_contract.version += 1
+    assert rt._reconcile_native_goal_metadata(state)
