@@ -14,7 +14,7 @@ import time
 import uuid
 import threading
 
-from .state_io import ConversationLock, json_transaction
+from .state_io import ConversationLock, _transaction_guard, json_transaction
 
 
 def _publish_liveness(path, mailbox):
@@ -655,17 +655,40 @@ class LifecycleStore:
             agent['last_action'] = 'processing'
             return True
 
+    @staticmethod
+    def _same_receipt(event_id, event, agent, receiver, outcome, details):
+        return (outcome in {'waiting_user', 'delivered', 'obsolete', 'retry'}
+                and event.get(receiver) == outcome
+                and receiver + '_updated_at' in event
+                and (details is None or event.get(receiver + '_receipt') == details)
+                and agent.get('busy_event_id') != event_id)
+
+    def _receipt_already_stored(self, event_id, receiver, outcome, details):
+        """A pending sweep can prove a no-op only under the original writer lock."""
+        cached = getattr(self, '_poll_cache', None)
+        if not cached or receiver not in ('main_chat', 'supervisor'):
+            return False
+        identity, _, heartbeat, pending_by_id = cached
+        agent = heartbeat['agents'][receiver]
+        event = pending_by_id.get(event_id)
+        if not event or not self._same_receipt(event_id, event, agent, receiver, outcome, details):
+            return False
+        # The caller's pending() copy is detached. Never use its values for a
+        # write. Every replacement, lease change or unverified read falls back
+        # to the live transaction, including a writer racing this lookup.
+        path = self.path.parent.resolve() / self.path.name
+        with _transaction_guard(path):
+            return identity is not None and self._file_identity() == identity
+
     def receipt(self, event_id, receiver, outcome, details=None):
+        if self._receipt_already_stored(event_id, receiver, outcome, details):
+            return
         with json_transaction(self.path) as data:
             event = data.get('events', {}).get(event_id)
             if not event:
                 return
             agent = data.get('agents', {}).get(receiver, {})
-            if (outcome in {'waiting_user', 'delivered', 'obsolete', 'retry'}
-                    and event.get(receiver) == outcome
-                    and receiver + '_updated_at' in event
-                    and (details is None or event.get(receiver + '_receipt') == details)
-                    and agent.get('busy_event_id') != event_id):
+            if self._same_receipt(event_id, event, agent, receiver, outcome, details):
                 # Polling the same durable decision is not a new delivery.
                 # Preserve its original timestamp, a newer event's agent
                 # state, and the wakeup state. A real transition, changed
@@ -981,7 +1004,10 @@ class LifecycleStore:
             try:
                 size = len(json.dumps([events, heartbeat_view], ensure_ascii=False).encode('utf-8'))
                 if size <= 1024 * 1024:
-                    self._poll_cache = (identity, copy.deepcopy(events), copy.deepcopy(heartbeat_view))
+                    pending = copy.deepcopy(events)
+                    by_id = {event['event_id']: event for original, event in zip(events, pending)
+                             if isinstance(event.get('event_id'), str) and known.get(event['event_id']) is original}
+                    self._poll_cache = (identity, pending, copy.deepcopy(heartbeat_view), by_id)
                     self._cache_heartbeat(identity, observed)
             except (TypeError, ValueError, OverflowError):
                 pass
