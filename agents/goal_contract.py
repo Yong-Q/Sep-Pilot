@@ -86,6 +86,7 @@ _READONLY_SCOPE = (
 )
 _NO_EXECUTION = (
     r'(?:不(?:要|再|允许|准|得|会)?|禁止|无需|不用)\s*'
+    r'(?:(?:替换|修改|改动|更改|构建|生成|重建)\s*(?:、|或(?:者)?|以及|并|和)\s*)*'
     r'(?:再|直接|实际|立即|继续|自动|自主)?(?:启动|运行|提交|开算|执行|开始计算|计算|模拟)|'
     r'\b(?:do\s+not|don[\'’]t|must\s+not|never|not(?:\s+to)?)\s+'
     r'(?:(?:actually|directly|immediately|automatically)\s+)?(?:run|submit|start|launch|execute|calculate|compute|simulate)\b|'
@@ -103,12 +104,12 @@ def is_readonly_request(text: str) -> bool:
     preparing = bool(re.search(
         r'(?:生成|准备|写出|构建).{0,8}(?:输入|脚本|文件|结构|参数)|\b(?:prepare|generate)\b',
         preparation, re.IGNORECASE))
-    return prohibited and not preparing
+    return (prohibited or _capability_only(scope)) and not preparing
 
 
 def prohibits_submission(text: str) -> bool:
-    return bool(re.search(_READONLY_SCOPE + '|' + _NO_EXECUTION,
-                          _execution_scope_text(text), re.IGNORECASE))
+    scope = _execution_scope_text(text)
+    return bool(re.search(_READONLY_SCOPE + '|' + _NO_EXECUTION, scope, re.IGNORECASE)) or _capability_only(scope)
 
 
 def scientific_constraints(text: str) -> Dict[str, Any]:
@@ -159,12 +160,12 @@ _DIRECT_EXECUTE = (
 )
 
 _ACTION_VERBS = r'分析|计算|模擬|模拟|运行|执行|启动|处理|生成|绘图|绘制|训练|预测|提取|收集|整理|筛选|做|跑'
-_CONDITIONAL = re.compile(r'如果|假如|倘若|除非|一旦|(?:等|待).{0,16}(?:确认|批准|同意|准备|完成)|\b(?:if|unless|once|until|when)\b', re.I)
+_CONDITIONAL = re.compile(r'如果|假如|若(?!干)|除非|一旦|(?:等|待).{0,16}(?:确认|批准|同意|准备|完成)|\b(?:if|unless|once|until|when)\b', re.I)
 
 
 def _authority_text(text):
     value=_execution_scope_text(str(text or ''))
-    value=re.sub(r'```.*?```|`[^`\n]+`|[“「『][^”」』]*[”」』]|"[^"\n]*"', ' ',value,flags=re.S)
+    value=re.sub(r'```.*?```|`[^`\n]+`|‘[^’]*’|[“「『][^”」』]*[”」』]|"[^"\n]*"', ' ',value,flags=re.S)
     return re.sub(r'https?://\S+|(?:\./|\.\./)[^\s]+|(?<![A-Za-z0-9])/(?:[^/\s]+/)+[^\s]*',' ',value).lower()
 
 
@@ -172,12 +173,16 @@ def _authority_match_allowed(text,start):
     sentence=re.split(r'[。；;!?！？\n]',text[:start])[-1]
     clause=re.split(r'[，,]',sentence)[-1]
     if _CONDITIONAL.search(sentence):return False
+    if text.startswith('实际做出来', start):
+        if not re.match(r'\s*(?:请|帮我|把|将)', clause) or re.search(r'能否|是否|可否|先别|不要|不必|不用', clause):
+            return False
     if re.search(r'(?:不要|不能|不应|禁止|别|尚未|没有|未曾|不是|并非|不准|未授权|不授权|没同意|不必|无需).{0,18}$|\b(?:not|never|without)\b.{0,24}$',clause,re.I):return False
     return not re.search(r'^\s*(?:请|帮我)?\s*(?:解释|说明|讨论|举例|介绍|为何|为什么|如何|是否|能否|这句话|提示词)|^\s*(?:explain|describe|discuss|why|how|whether)\b',clause,re.I)
 
 
 def _natural_action_matches(text):
     patterns=(
+        r'实际做出来(?=\s*(?:[，,。；;!！\n]|$))',
         r'(?:直接|立即|马上|即刻|立刻|现在就)\s*(?:开始)?(?:'+_ACTION_VERBS+r')',
         r'(?:直接|立即|马上|现在就)\s*(?:对|针对|把|将)[^。；;!?！？\n]{1,2048}?(?:'+_ACTION_VERBS+r')',
         r'\b(?:directly|immediately)\s+(?:analy[sz]e|calculate|compute|simulate|run|execute|perform|process|train|predict|plot)\b',
@@ -351,6 +356,30 @@ def extract_method(text: str) -> str:
     return ""
 
 
+_CAPABILITY_QUESTION = re.compile(
+    r'(?:能否|是否可以|是否能够|是否)(?:直接)?(?:用于|支持|适用)'
+    r'|\b(?:can|could|does|would)\s+(?:the\s+|this\s+|our\s+)?(?:model|solver|tool|checkpoint)\b',
+    re.I,
+)
+
+
+def _capability_only(text):
+    clauses = [part.strip() for part in re.split(r'[，,。；;！？!?\n]', text) if part.strip()]
+    return bool(clauses) and all(_CAPABILITY_QUESTION.search(clause) for clause in clauses)
+
+
+def _target_conditions(text):
+    """Keep requested physical conditions separate from questions about capabilities."""
+    clauses = re.split(r'([，,。；;！？!?\n])', text)
+    for index, clause in enumerate(clauses):
+        question = _CAPABILITY_QUESTION.search(clause)
+        if question and not re.search(r'目标|要求|必须|指定|直接执行|并执行|\b(?:target|required|execute)\b', clause, re.I):
+            # Only the interrogative suffix is advisory. Preserve any earlier
+            # explicit target, even if it is in the same clause.
+            clauses[index] = clause[:question.start()]
+    return ''.join(clauses)
+
+
 def extract_parameters(text: str) -> Dict[str, Any]:
     """Extract durable scientific constraints; never invent omitted values."""
     raw = str(text or "")
@@ -369,19 +398,20 @@ def extract_parameters(text: str) -> Dict[str, Any]:
         if re.search(r"(?:不要|不用|不应|不能|不可|禁止|别|并非|不是|\b(?:not|never|avoid)\b)", prefix, re.I):
             return " "
         return match.group(2)
-    temperature_source = replacement.sub(discard_old_temperature, raw)
+    temperature_source = _target_conditions(replacement.sub(discard_old_temperature, raw))
     temps = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*[kK](?![a-zA-Z])", temperature_source)]
     if temps:
         out["temperature_K"] = temps[0] if len(temps) == 1 else temps
+    condition_text = _target_conditions(low)
     pressure = re.search(
         r"(\d+(?:\.\d+)?)\s*(?:-|~|–|到)\s*(\d+(?:\.\d+)?)\s*(bar|kpa|mpa|pa|atm)\b",
-        low,
+        condition_text,
     )
     if pressure:
         out["pressure_range"] = [float(pressure.group(1)), float(pressure.group(2))]
         out["pressure_unit"] = pressure.group(3)
     elif re.search(r"uni[-_ ]?mof", low):
-        explicit = re.findall(r"(?<![a-z0-9_.])(\d+(?:\.\d+)?)\s*(bar|kpa|mpa|pa|atm)(?![a-z])", low)
+        explicit = re.findall(r"(?<![a-z0-9_.])(\d+(?:\.\d+)?)\s*(bar|kpa|mpa|pa|atm)(?![a-z])", condition_text)
         if len(explicit) == 1:
             value, unit = explicit[0]
             out["pressure_range"] = [float(value), float(value)]
@@ -597,6 +627,19 @@ class GoalContract:
                 self.gases = filtered
                 changed = True
 
+        # Older unapproved drafts could store a capability question as a
+        # temperature requirement. Only retire that exact value after the user
+        # requests execution under supported conditions. Preserve real targets.
+        if (is_direct and not self.approved_nodes and self.directives
+                and self.directives[0] == self.original_goal
+                and re.search(r'(?:支持|适用)的条件下|\bsupported conditions\b', low)
+                and 'temperature_K' in self.parameters and 'temperature_K' not in new_parameters
+                and not any('temperature_K' in extract_parameters(d) for d in self.directives)):
+            temperatures = re.findall(r'(\d+(?:\.\d+)?)\s*[kK](?![a-zA-Z])', self.original_goal)
+            if len(temperatures) == 1 and float(temperatures[0]) == self.parameters['temperature_K']:
+                del self.parameters['temperature_K']
+                changed = True
+
         if new_parameters:
             for key, value in new_parameters.items():
                 if self.parameters.get(key) != value:
@@ -608,7 +651,7 @@ class GoalContract:
         if not is_approval or len(text) > 30:
             self.directives.append(text)
             self.directives = self.directives[-24:]
-        if explicit_change or (explicit_task and (new_gases or new_method)):
+        if explicit_change or (explicit_task and (new_gases or new_method or (is_direct and not self.approved_nodes))):
             # Repeating the existing method while explicitly continuing its
             # original task is chat metadata, not a new scientific version.
             # Any typed science/control change above or new file still advances.
