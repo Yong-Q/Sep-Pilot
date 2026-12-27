@@ -175,3 +175,52 @@ def test_broken_index_rows_cannot_inject_guidance_or_hide_a_valid_method(learned
     learner.path.write_text("broken")
     result = session_discover(actor, "sandbox", "json")
     assert result["ok"] and not result["learned_recipes"]
+
+
+def test_excluded_outputs_never_trigger_historical_hints(learned):
+    from agents.learned_recipes import _requested_formats
+    learner, actor, delivery, sha = learned
+    assert learner.remember(delivery)
+    for query in ("只要CSV，不要导出 JSON", "export csv without generating any JSON",
+                  "CSV, not JSON", "只要 CSV，不输出为JSON"):
+        assert _requested_formats(query) == ({"csv"}, {"json"})
+        assert not actor._recipe_library.lookup(actor, {}, "复用方法 " + query, automatic=True)[0]
+    assert _requested_formats("生成 JSON 文件，不要导出 CSV。") == ({"json"}, {"csv"})
+    assert _requested_formats("CSV and JSON") == ({"csv", "json"}, set())
+    assert not actor._recipe_library.lookup(actor, {}, "复用方法，不要 JSON", automatic=True)[0]
+    assert actor._recipe_library.lookup(actor, {}, "只读，复用 JSON，不要 CSV", automatic=True)[0]
+
+
+def test_simultaneous_script_inspections_keep_two_bound_receipts(learned, monkeypatch):
+    from agents.learned_recipes import inspection_receipts, project_recipes
+    from agents.state_io import compact_checkpoint_evidence
+    learner, actor, delivery, sha = learned
+    assert learner.remember(delivery)
+    role = ORCHESTRATOR.name
+    actor.goal_contract = GoalContract.from_user_message("比较两个历史脚本")
+    inputs, results = [], []
+    expected = [sha, "b" * 64, "c" * 64]
+    for index, key in enumerate([sha, sha, *expected[1:]]):
+        args = {"recipe_sha256": key}
+        reply = {"inspect_recipe": key}
+        actor.memory.record_tool_call(role, "discover_skills", args, json.dumps(reply))
+        reply["evidence_ref"] = {"call_id": actor.memory.tool_call_log[-1]["call_id"], "tool": "discover_skills"}
+        inputs.append(dict(type="tool_use", id=str(index), name="discover_skills", input=args))
+        results.append(dict(type="tool_result", tool_use_id=str(index), content=json.dumps(reply)))
+    compact_checkpoint_evidence(actor.export_state(), actor._evidence_root)
+    requests = []
+    def lookup(*args, recipe_sha256):
+        requests.append(recipe_sha256)
+        return [], "print(" + repr(recipe_sha256) + ")"
+    monkeypatch.setattr(actor._recipe_library, "lookup", lookup)
+    metrics = {}
+    project_recipes(actor, role, {}, [dict(role="assistant", content=inputs), dict(role="user", content=results)], metrics)
+    assert requests == expected[:2]
+    assert [v["script_sha256"] for v in metrics["recipe_reads"]] == expected[:2]
+    assert ["untrusted_reference_code" in json.loads(r["content"]) for r in results] == [True, False, True, False]
+    actor.context["model_call_metrics"] = [dict(agent=role, succeeded=True, history_compaction=metrics)]
+    node = dict(status="succeeded", started_at=actor.memory.tool_call_log[-1]["time"] + 1,
+                origin_goal_version=actor.goal_contract.version, result={"script_sha256": "9" * 64})
+    assert [r["reference_script_sha256"] for r in inspection_receipts(actor, node)] == expected[:2]
+    metrics.pop("recipe_reads")
+    assert [r["reference_script_sha256"] for r in inspection_receipts(actor, node)] == [sha]
