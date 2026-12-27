@@ -358,8 +358,9 @@ class TaskLineStore:
                                   st.get('status'), st.get('note'), st.get('output_files'))
                         states = st.setdefault('job_states', {})
                         states[_norm] = {'done': bool(done), 'failed': bool(failed), 'state': state}
-                        all_done = bool(_ids) and all(states.get(normalize_job_id(j), {}).get('done') for j in _ids)
-                        any_failed = any(x.get('failed') for x in states.values())
+                        current = [states.get(normalize_job_id(j), {}) for j in _ids]
+                        any_failed = any(item.get('failed') for item in current)
+                        all_done = not any_failed and all(item.get('done') for item in current)
                         prerequisite = st.get('validation', {}).get('chain_status') == 'waiting'
                         st['done'] = all_done and not prerequisite
                         st['status'] = ('failed' if any_failed else 'ready' if all_done and prerequisite else
@@ -414,8 +415,13 @@ class TaskLineStore:
             if version != int(base_version):
                 raise ValueError('workflow changed since patch proposal; propose again')
             nodes, affected = patched_graph(line.get('steps', []), changes, project_root)
+            from .parallel_workflow import ACTIVE
+            live = ACTIVE | {'submitted', 'unconfirmed'}
+            for step in affected:
+                if (runtime_nodes or {}).get(step, {}).get('status') in live:
+                    raise ValueError(f'cannot replace a live node or its upstream inputs: {step}')
             for old in line.get('steps', []):
-                if old.get('step_id') in affected and old.get('status') in {'running', 'submitted'}:
+                if old.get('step_id') in affected and old.get('status') in live:
                     actual = (runtime_nodes or {}).get(old['step_id'], {})
                     if not (actual.get('status') == 'pending' and not actual.get('token')
                             and not actual.get('job_ids') and not actual.get('dispatch_phase') and not old.get('job_ids')):
@@ -428,6 +434,11 @@ class TaskLineStore:
             })
             for node in nodes:
                 if node['step_id'] in affected:
+                    # Descendant contracts survive a revision, their old attempt
+                    # receipts belong exclusively to the archived plan.
+                    for field in ('job_states', 'validation', 'effective_arguments', 'resource_allocation',
+                                  'path_manifest', 'note', 'input_dir', 'output_dir'):
+                        node.pop(field, None)
                     node.update({'status': 'pending', 'done': False, 'job_ids': [], 'output_files': []})
                 node['plan_version'] = int(new_version)
             line['steps'] = nodes

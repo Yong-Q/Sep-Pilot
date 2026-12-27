@@ -65,8 +65,8 @@ def _unfinished_ancestors(nodes, step_id):
     return sorted(waiting)
 
 
-def _changed_ancestor_contracts(old_nodes, incoming, step_id):
-    """Identify upstream science changes before retaining a completed job."""
+def _changed_ancestor_contracts(old_nodes, incoming, step_id, *, live=False):
+    """Identify upstream science changes before retaining a job across revisions."""
     current=incoming.get(step_id) or {}; pending=list(current.get('depends_on') or [])
     seen=set();changed=set()
     while pending:
@@ -76,7 +76,10 @@ def _changed_ancestor_contracts(old_nodes, incoming, step_id):
         if len(seen)>256:
             changed.add(key);break
         old=old_nodes.get(key) or {}; new=incoming.get(key)
-        if not new or old.get('status')!='succeeded' or not same_scientific_contract(old.get('contract') or {},new):
+        if live and not old and not new:
+            continue  # Legacy external prerequisites are outside both graphs.
+        if (not new or not old or (not live and old.get('status') != 'succeeded')
+                or not same_scientific_contract(old.get('contract') or {}, new)):
             changed.add(key)
         if new:pending.extend(new.get('depends_on') or [])
     return sorted(changed)
@@ -1034,7 +1037,11 @@ class WorkflowStore:
                     raise ValueError('native allocation carry proof or original resource ownership changed')
                 incoming[key].clear(); incoming[key].update(copy.deepcopy(prior['contract']))
             for key, prior in old.get('nodes',{}).items():
-                if prior.get('status') in ACTIVE and incoming.get(key)!=prior.get('contract'):
+                if prior.get('status') not in ACTIVE:
+                    continue
+                if _changed_ancestor_contracts(old['nodes'], incoming, key, live=True):
+                    raise ValueError(f'cannot change upstream contracts of live node {key}')
+                if incoming.get(key)!=prior.get('contract'):
                     if not _active_resources_covered(prior, incoming.get(key), data.get('leases', {}), workflow_id, key):
                         raise ValueError('resolve running/unknown owners before changing/removing their node; unchanged live branches may carry forward')
                     incoming[key]['resources'] = copy.deepcopy(prior['contract']['resources'])
