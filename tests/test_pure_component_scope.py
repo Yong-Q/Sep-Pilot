@@ -90,3 +90,31 @@ def test_subject_before_action_can_scope_a_plan(text):
 ])
 def test_exclusions_do_not_override_conditional_or_quoted_context(text):
     assert GoalContract.from_user_message(text).execution_mode == 'read_only'
+
+
+@pytest.mark.parametrize('text', [
+    '对材料甲和材料乙均计算 CH4、N2 的单组分吸附量。禁止模拟混合气。',
+    '请针对 A 与 B 分别模拟纯气体吸附，不要计算混合物。',
+])
+def test_multiple_materials_do_not_invalidate_pure_component_scope(text):
+    g = GoalContract.from_user_message(text)
+    assert g.execution_mode == 'workflow' and g.parameters['pure_components_only']
+    assert not g.execution_authorized
+
+
+@pytest.mark.parametrize('text', [
+    '对材料甲不要计算纯组分，也不要模拟混合气。',
+    '如果批准，对 A 和 B 计算纯组分吸附。禁止模拟混合气。',
+    '对样品是否需要计算单组分吸附？禁止模拟混合气。',
+])
+def test_multi_subject_negations_do_not_implicitly_lift_holds(text):
+    assert not GoalContract.from_user_message(text).execution_authorized
+
+
+@pytest.mark.parametrize('text,method', [
+    ('Plan the outstanding targets.', ''), ('Check the outputstream.', ''),
+    ('Use string-TST for diffusion.', 'TST'), ('请用TST计算扩散', 'TST'),
+])
+def test_transition_state_theory_is_a_token(text,method):
+    from agents.goal_contract import extract_method
+    assert extract_method(text) == method

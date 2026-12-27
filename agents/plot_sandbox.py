@@ -113,9 +113,16 @@ def _write(fd,name,raw):
 def _validate_data_schema(schema,depth=0):
     """Accept only bounded local structural schemas, without refs or regexes."""
     allowed={'type','properties','required','items','additionalProperties','minimum','maximum',
-             'minItems','maxItems','minLength','maxLength','enum','description','uniqueItems'}
+             'minItems','maxItems','minLength','maxLength','enum','description','uniqueItems','const'}
     if depth>8 or not isinstance(schema,dict) or set(schema)-allowed:
         raise ValueError('bounded local data schema required')
+    if 'const' in schema:
+        from jsonschema import Draft7Validator
+        value = schema['const']
+        if (type(value) not in (str, int, float, bool)
+                or schema.get('type') not in ('string','integer','number','boolean')
+                or not Draft7Validator({'type':schema['type']}).is_valid(value)):
+            raise ValueError('const requires a matching scalar type')
     if schema.get('uniqueItems') is True:
         # Draft7 can fall back to quadratic comparisons on nested values. Keep
         # this optimization for explicitly bounded scalar sequences only.

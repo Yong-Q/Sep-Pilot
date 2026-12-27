@@ -28,6 +28,14 @@ from typing import Any, Callable, Dict, List, Optional
 from .output_contract import OUTPUT_SCHEMA
 from .native_timing import timed_native, timed_phase, timed_call
 
+DEPENDENCY_SCHEMA = {
+    'type': 'array', 'items': {'type': 'string'},
+    'description': ('IDs of preceding steps. A consumer waits for all of them. For a required file inspection, '
+                    'bind a read_file step to the producer output and depend on the read step. '
+                    'The dispatcher also reads and fingerprints declared pore CSV prerequisites before '
+                    'each dependent GCMC submission. Keep independent branches separate.'),
+}
+
 INPUT_BINDINGS_SCHEMA = {
     "type": "object",
     "additionalProperties": {
@@ -3907,7 +3915,7 @@ _SCHEMAS = {
         "description": "Persist the complete research DAG. Supply full arguments when known to compile by draft_version. For chat answers, express verification, interpretation and delivery in completion_criteria. Use report nodes for requested file deliverables. Never save only the next runnable step. Drafts never execute; use propose_workflow_patch once to compile every draft node, then use versioned patches only for real runtime repairs.",
         "schema": {"type":"object","properties":{"completion_criteria":{"type":"string","minLength":1,"description":"Concrete final artifact/conclusion that makes the whole user request complete, not merely the next stage."},"nodes":{"type":"array","minItems":1,"items":{
             "type":"object","properties":{"step_id":{"type":"string","minLength":1},"description":{"type":"string","minLength":1},
-            "agent":{"type":"string","minLength":1},"tool":{"type":"string","minLength":1},"depends_on":{"type":"array","items":{"type":"string"}},
+            "agent":{"type":"string","minLength":1},"tool":{"type":"string","minLength":1},"depends_on":DEPENDENCY_SCHEMA,
             "arguments":{"type":"object"},"missing_parameters":{"type":"array","description":"Unresolved scientific choices requiring user input only. Omit for schema discovery, path binding, review or runtime outputs.","items":{"type":"string"}},
             "input_bindings":INPUT_BINDINGS_SCHEMA,
             "expected_outputs":{"type":"array","items":OUTPUT_SCHEMA},"resource_locks":{"type":"array","items":{"type":"string"}}},
@@ -4116,7 +4124,7 @@ _SCHEMAS = {
                         "step_id": {"type": "string"}, "description": {"type": "string"},
                         "agent": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"},
                         "input_bindings": INPUT_BINDINGS_SCHEMA,
-                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "depends_on": DEPENDENCY_SCHEMA,
                         "expected_outputs": {"type": "array", "items": OUTPUT_SCHEMA,
                             "description": "Actual file paths or typed {kind:directory,path:...,pattern:*.dat,min_count:10} artifacts, NEVER prose success claims. Use distinct explicit job_work_dir/input_dir for each cDFT gas branch."},
                         "resource_locks": {"type": "array", "items": {"type": "string"},

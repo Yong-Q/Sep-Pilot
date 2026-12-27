@@ -38,9 +38,19 @@ def canonical_arguments(arguments, project_root, relative_root=None):
                 result[key] = str((base / path).resolve())
     for source in _sandbox_inputs(result):
         value = source['path']
-        if value and not Path(value).is_absolute():
-            parent = Path(project_root) if Path(value).parts[:1] == ('runs',) else base
-            source['path'] = str(parent / value)
+        if value:
+            # Only the deployment's configured runs/ mount may be a symlink.
+            # Keep the whole untrusted tail literal for the compiler's
+            # traversal, session ownership and nested symlink checks.
+            path = Path(value)
+            mount = Path(project_root) / 'runs'
+            if path.parts[:1] == ('runs',):
+                path = Path(project_root) / path
+            if path.is_relative_to(mount):
+                path = mount.resolve() / path.relative_to(mount)
+            elif not path.is_absolute():
+                path = base / path
+            source['path'] = str(path)
     return result
 
 

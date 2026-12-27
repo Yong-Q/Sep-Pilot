@@ -39,7 +39,7 @@ _METHOD_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("VASP", ("vasp",)),
     ("DFT", ("dft", "量子化学", "电子结构")),
     ("MD", ("molecular dynamics", "分子动力学", " md ", "lammps")),
-    ("TST", ("string_tst", "tst", "过渡态")),
+    ("TST", ("string_tst", "过渡态")),
 ]
 
 _TOOL_METHOD = {
@@ -78,7 +78,8 @@ _PURE_TASK = re.compile(
     r"^(?:for\s+[\w.+/-]+(?:\s+(?:and|or)\s+[\w.+/-]+)*\s+)?"
     r"(?:please\s+)?(?:(?:directly|immediately)\s+)?(?:compute|calculate|simulate|run)\b"
     r"[^;!?\n]*?\b(?:pure[- ](?:component|gas)|single[- ]component|pure\s+[A-Z][a-z]?\d+)\b"
-    r"|^(?:(?:对|针对)\s*[\w.+/-]+\s*)?(?:请|帮我|请帮我)?(?:直接|立即)?(?:分别|单独)?(?:计算|模拟|运行)[^。；！？\n]*?(?:纯组分|纯气体?|单组分)",
+    r"|^(?:请帮我|请|帮我)?(?:(?:对|针对)\s*[\w.+/-]+(?:\s*(?:和|与|及|、)\s*[\w.+/-]+)*\s*)?"
+    r"(?:直接|立即)?(?:均|分别|单独)?(?:计算|模拟|运行)[^。；！？\n]*?(?:纯组分|纯气体?|单组分)",
     re.I,
 )
 
@@ -93,7 +94,9 @@ def _separate_components(text: str) -> bool:
     clauses = [part.strip() for sentence in re.split(r'[。；;!?！？\n]|\.(?=\s|$)', text)
                if not _CONDITIONAL.search(sentence) for part in re.split(r'[，,]', sentence)]
     return (any(_MIXTURE_EXCLUSION.fullmatch(c) for c in clauses)
-            and any(_PURE_TASK.search(c) for c in clauses))
+            and any(_PURE_TASK.search(c) and not re.search(
+                r'不要|不用|不许|不应|不准|禁止|能否|是否|如何|为什么|如果|尚未|先别', c)
+                    for c in clauses))
 
 
 def _execution_scope_text(text: str) -> str:
@@ -383,6 +386,8 @@ def extract_method(text: str) -> str:
         if not programming or physical_path:
             return 'TST'
     for method, patterns in _METHOD_PATTERNS:
+        if method == 'TST' and re.search(r'(?<![a-z0-9])tst(?![a-z0-9])', low):
+            return method
         if any(p in low for p in patterns):
             return method
     if re.search(r'(?<![a-z0-9_])md(?![a-z0-9_])',low):return 'MD'

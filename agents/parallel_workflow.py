@@ -4438,6 +4438,12 @@ class ParallelWorkflow:
                                     runtime_input_bindings=runtime_bindings)
             before = self._artifacts(node, {})
             if is_submission(node['tool'], args):
+                if node.get('depends_on') and node['tool'] in {'run_gcmc_batch', 'run_gcmc_isotherm'}:
+                    from .prerequisite_files import read_pore_prerequisites
+                    prereqs = read_pore_prerequisites(self.root, latest, node)
+                    if prereqs and not self.store.update(self.workflow_id, step_id, token, {
+                            'prerequisite_file_reads': prereqs, 'prerequisite_read_token': token}):
+                        raise ValueError('workflow ownership changed during prerequisite inspection')
                 from .workflow_execution_identity import bound_retry_identity
                 stable_retry = bound_retry_identity(self.main, node['tool'], args, step_id,
                     owner=(self.username,self.conv_id), ledger=worker.recovery_gate)
