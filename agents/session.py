@@ -776,6 +776,9 @@ class Session:
         native_bindings = []
         for source in native_sources:
             current_node = runtime.get('nodes',{}).get(source['step_id'],{})
+            if source.get("evidence_scope") == "sandbox_derived_artifacts":
+                from .learned_recipes import inspection_receipts
+                source["method_history"] = inspection_receipts(self, current_node)
             native_bindings.append({'step_id':source['step_id'],'token':current_node.get('token'),
                 'attempt_id':source.get('attempt_id'),'job_ids':source.get('job_ids',[]),
                 'dossier_call_id':current_node.get('validation_dossier',{}).get('evidence_call_id')})
@@ -4166,6 +4169,11 @@ class Session:
             except (ValueError, KeyError, TypeError, AttributeError, OSError, ArithmeticError):
                 packet = None
             if packet:
+                from .learned_recipes import inspection_receipts
+                for record in packet["records"]:
+                    if record["tool"] == "run_analysis_sandbox":
+                        node = runtime["nodes"][record["step"]]
+                        record["method_history"] = inspection_receipts(self, node)
                 request = {
                     "model": model, "max_tokens": self.config.max_tokens,
                     "system": (
@@ -4174,6 +4182,8 @@ class Session:
                         "link requested deliverables, distinguish configured floors from per-parent effective thresholds, units, comparison conditions "
                         "and limitations. Distinguish fresh predictions, archive scores and physical validation. "
                         "A derived ranking covers only returned rows. Never generalize it to unreturned hits. "
+                        "If asked, method_history documents prior script reads and the executed script hash. "
+                        "Different hashes mean the old code was not run verbatim. Do not infer scientific validation. "
                         "Report missing evidence honestly. Return the final response directly."),
                     "messages": [{"role": "user", "content": json.dumps(packet, ensure_ascii=False)}],
                 }

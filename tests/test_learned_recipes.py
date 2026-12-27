@@ -138,6 +138,14 @@ def test_only_transient_selected_tool_result_contains_code(learned, monkeypatch)
     assert "/inputs/T1.csv" not in json.dumps(calls[-1]["system"])
     assert "/inputs/T1.csv" not in json.dumps(actor.export_state(), default=str)
     assert actor.context["model_call_metrics"][-1]["history_compaction"]["recipe_inspected"] == sha
+    from agents.learned_recipes import inspection_receipts
+    call = actor.memory.tool_call_log[-1]
+    node = dict(origin_goal_version=actor.goal_contract.version, started_at=call["time"] + 5,
+                status="succeeded", result={"script_sha256":"2" * 64})
+    record, = inspection_receipts(actor, node)
+    assert record["reference_script_sha256"] == sha and record["executed_script_sha256"] == "2" * 64
+    assert not inspection_receipts(actor, dict(node, started_at=call["time"] - 1))
+    assert not inspection_receipts(actor, dict(node, origin_goal_version=999))
     actor.messages[-1]["content"].append({"type": "text", "text": "new request"})
     actor._call_api(ORCHESTRATOR)
     assert "/inputs/T1.csv" not in json.dumps(calls[-1]["messages"])
@@ -145,6 +153,8 @@ def test_only_transient_selected_tool_result_contains_code(learned, monkeypatch)
     actor.messages[-2]["content"][0]["name"] = "read_file"
     actor._call_api(ORCHESTRATOR)
     assert "/inputs/T1.csv" not in json.dumps(calls[-1]["messages"])
+    Path(record["path"]).write_text("{}")
+    assert not inspection_receipts(actor, node)
     actor.messages.extend([{"role": "assistant", "content": "ok"}, {"role": "user", "content": "thanks"}])
     actor._call_api(ORCHESTRATOR)
     assert "/inputs/T1.csv" not in json.dumps(calls[-1]["messages"])
