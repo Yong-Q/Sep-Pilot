@@ -38,3 +38,17 @@ def test_dispatch_observes_pore_table_before_tool_entry(factory,tmp_path,change)
         assert final['status']=='waiting_jobs',final.get('error')
         assert len(calls)==1 and calls[0][0]['sha256']==hashlib.sha256(table.read_bytes()).hexdigest()
         assert final['prerequisite_read_token']==final['token']
+
+
+def test_native_pressure_sweep_can_reach_approved_runtime_without_submission(factory,tmp_path):
+    from agents.workflow_patch import complete_compute_contract
+    cif=tmp_path/'input.cif'
+    cif.write_text('data_example')
+    curve=node('sweep',tool='run_gcmc_isotherm',args=dict(cif=str(cif),gas='CO2',temperature=298,
+        pressure_start=.1,pressure_end=1,n_pressure_points=4,cycles=1000))
+    curve['agent']='adsorption'
+    compiled=complete_compute_contract(curve,'sweep',tmp_path,tmp_path/'runs/tester/c1')
+    rt=factory([compiled])
+    rt.start(1)
+    current=rt.snapshot()['nodes']['sweep']
+    assert current['status']=='pending' and len(current['contract']['expected_outputs'])==4

@@ -612,7 +612,7 @@ def complete_compute_contract(node, step_id, project_root, conversation_root):
             if (spec['kind']=='directory' and not spec.get('pattern','').endswith('.data')
                     or spec['kind']=='file' and not Path(spec['path']).name.endswith('.data')):
                 return result
-        native=native_output_contract(result['tool'],result.get('arguments',{}))
+        native=native_output_contract(result['tool'],result.get('arguments',{}),expand=not original)
         if native is not None:
             if original:native[0]['min_count']=original[0].get('min_count',1)
             result['expected_outputs']=native

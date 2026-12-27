@@ -138,14 +138,18 @@ def _unit_cell_check(text,arguments,native,*,geometry_expected=None,geometry_pro
             'cutoff_safety_established':False,
             'note':'A warning alone is not a geometric verdict. Use the actual lattice perpendicular face heights and cutoff; do not infer safety from abc lengths or finite loading.'}}
 
-def native_output_contract(tool,arguments):
+def native_output_contract(tool,arguments, *, expand=False):
     if tool not in TOOLS:raise ValueError('unsupported native GCMC layout')
-    # The artifact grammar intentionally forbids recursive path globs. Only
-    # one concrete native case has an equivalent single-directory contract.
+    # A supplied artifact requirement can only be replaced by an equivalent
+    # single directory. Absent requirements may use all known native cases.
     try:cases=_cases(Path('.'),tool,arguments)
     except (OSError,ValueError,TypeError,KeyError,ImportError):return None
-    if len(cases)!=1:return None
-    return [{'kind':'directory','path':str(cases[0][0]/'Output/System_0'),'pattern':'*.data','min_count':1}]
+    if not cases or (len(cases) != 1 and not expand):
+        return None
+    if any(directory.is_absolute() or '..' in directory.parts for directory, _, _ in cases):
+        raise ValueError('invalid native case directory')
+    return [{'kind':'directory','path':str(directory/'Output/System_0'),
+             'pattern':'*.data','min_count':1} for directory, _, _ in cases]
 
 
 def _read(root,path,budget,limit=262144,scan_blocks=False):

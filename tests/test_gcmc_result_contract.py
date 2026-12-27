@@ -279,3 +279,24 @@ def test_recursive_glob_must_not_discard_other_native_cases(tmp_path):
     candidate = dict(tool='run_gcmc_isotherm', arguments=args, expected_outputs=[spec])
     with pytest.raises(ValueError):
         complete_compute_contract(candidate, 'g', tmp_path, tmp_path/'runs/u/c')
+
+
+def test_multi_pressure_plan_derives_every_case_without_globbing(tmp_path):
+    args = dict(ARGS,pressure_start=0.1,pressure_end=10,n_pressure_points=3)
+    node = dict(tool='run_gcmc_isotherm',arguments=args,expected_outputs=[])
+    plan = complete_compute_contract(node,'curve',tmp_path,tmp_path/'runs/u/c')
+    assert plan['expected_outputs']==[dict(kind='directory',path=f'P_{p}/Output/System_0',
+                                           pattern='*.data',min_count=1)
+                                      for p in ('1.00e+04','1.00e+05','1.00e+06')]
+    assert plan['arguments']==args and node['expected_outputs']==[]
+
+
+def test_batch_derives_only_current_material_gas_pairs(tmp_path):
+    for name in ('A','B'):
+        (tmp_path/(name+'.cif')).write_text('data_sample')
+    args=dict(cif_dir=str(tmp_path),gases=['CH4','N2'],temperature=310,pressure=1)
+    plan=complete_compute_contract(dict(tool='run_gcmc_batch',arguments=args),'batch',tmp_path,tmp_path/'runs/u/c')
+    assert [o['path']for o in plan['expected_outputs']]==[
+        f'{gas}/310K/{m}/Output/System_0' for gas in args['gases']for m in ('A','B')]
+    with pytest.raises(ValueError,match='invalid native case directory'):
+        complete_compute_contract(dict(tool='run_gcmc_batch',arguments=dict(args,gases=['../other'])),'bad',tmp_path,tmp_path/'runs/u/c')
