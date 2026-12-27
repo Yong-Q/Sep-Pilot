@@ -186,6 +186,13 @@ def superseded_runtime_event(event, runtime):
         if type(proposed) is int and type(version) is int and 0 < proposed <= version:
             return True
     node = nodes.get(payload.get('step_id'))
+    if event.get('kind') == 'worker_scientific_review_blocked':
+        binding = payload.get('review_binding') or {}
+        if binding and (not node or node.get('status') != 'prefinish'
+                or node.get('token') != binding.get('token')
+                or binding.get('plan_version') != runtime.get('plan_version')
+                or binding.get('goal_version') != (runtime.get('goal_contract') or {}).get('version')):
+            return True
     if node:
         token = payload.get('correlation_token')
         if not token and payload.get('runtime_id'):

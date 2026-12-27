@@ -370,15 +370,31 @@ class WorkflowReviewStage:
                 if phase=='accepted':
                     record.update(scientific_acceptance=True,acceptance_origin='accepted_by_owner')
                 if record['phase']=='blocked':
-                    eid=record['event']['event_id']+':blocked'
-                    state.setdefault('outbox',{}).setdefault(eid,{'event_id':eid,
-                        'kind':'worker_scientific_review_blocked','sent':False,
-                        'payload':{'step_id':record['binding']['step_id'],'runtime_id':rt.workflow_id,
-                            'origin_goal_version':record['binding']['goal_version'],
-                            'plan_version':record['binding']['plan_version'],'review_binding':record['binding'],
-                            'reason':'Scientific owner review requires evidence-backed diagnosis; no acceptance granted.',
-                            'review_result':copy.deepcopy(result),'scientific_acceptance':False,'not_resubmitted':True}})
+                    self._notify_blocked(state, record, result)
                 return
+
+    def _notify_blocked(self, state, record, result):
+        binding = record['binding']
+        eid = record['event']['event_id'] + ':blocked'
+        state.setdefault('outbox', {}).setdefault(eid, {
+            'event_id': eid, 'kind': 'worker_scientific_review_blocked', 'sent': False,
+            'payload': {'step_id': binding['step_id'], 'runtime_id': self.runtime.workflow_id,
+                'origin_goal_version': binding['goal_version'], 'correlation_token': binding['token'],
+                'plan_version': binding['plan_version'], 'review_binding': binding,
+                'reason': 'Scientific owner review requires evidence-backed diagnosis; no acceptance granted.',
+                'review_result': copy.deepcopy(result), 'scientific_acceptance': False, 'not_resubmitted': True}})
+
+    def _needs_blocked_notice(self, state, record):
+        # Older restarts could exhaust both review attempts after the ordinary
+        # prefinish event had already been retired. Recover only that exact gap.
+        if (record.get('phase') != 'blocked' or not record.get('history')
+                or record['history'][-1].get('transition') != 'dead_owner_recovered'
+                or record['event']['event_id'] + ':blocked' in state.get('outbox', {})):
+            return False
+        step = record['binding']['step_id']
+        return (self._authority(state, step)
+                and record['binding'] == self._binding(state, step)
+                and record['identity'] == _identity(state['nodes'][step]))
 
     @staticmethod
     def _committed(state,record):
@@ -392,6 +408,9 @@ class WorkflowReviewStage:
         rt=self.runtime;state=observed_state if observed_state is not None else rt.snapshot()
         candidates=[];here=_process()
         for key,record in (state.get('scientific_owner_reviews')or{}).items():
+            if self._needs_blocked_notice(state, record):
+                candidates.append((key, copy.deepcopy(record)))
+                continue
             if record.get('phase') not in {'reviewing','retryable'}:continue
             if self._committed(state,record):
                 candidates.append((key,copy.deepcopy(record)));continue
@@ -427,8 +446,17 @@ class WorkflowReviewStage:
                             'acceptance_origin':origin,'scientific_acceptance':owner_committed,
                             'recovered_native_finish':True,'not_resubmitted':True})
                     self._history(record,'recovered_owner_finish' if owner_committed else 'recovered_external_finish')
+                elif record.get('phase') == 'blocked':
+                    if not self._needs_blocked_notice(current, record):
+                        continue
                 else:
                     record['phase']='retryable' if record['rounds']<2 else 'blocked'
                     self._history(record,'dead_owner_recovered')
+                if self._needs_blocked_notice(current, record):
+                    self._notify_blocked(current, record, {
+                        'code': 'review_interrupted',
+                        'reason': 'The reviewer stopped before a decision. Inspect the existing terminal results '
+                                  'and finish only with fresh matching evidence. Do not resubmit the calculation.',
+                        'scientific_acceptance': False})
                 record.pop('lease',None);restored.append(record['event']['event_id'])
         return restored
