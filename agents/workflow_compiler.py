@@ -832,7 +832,9 @@ def compile_workflow_changes(changes, registry, project_root, conversation_root,
         compiled, conversation_root, existing_steps, source_evidence=source_evidence)
     compiled = compile_dataflow_bindings(
         compiled, registry, project_root, conversation_root, existing_steps)
+    from .workflow_input_contracts import bind_inventory_filters
     defaults_applied = list(expansion_receipts)
+    defaults_applied.extend(bind_inventory_filters(compiled, existing_steps, conversation_root))
     for change in compiled:
         if change.get("operation") != "upsert" or not change.get("node"):
             continue

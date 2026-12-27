@@ -44,6 +44,8 @@ def artifact_issue(tool, target, arguments, producer, path):
     if tool == DESIGN:
         if not source.get("list_seeds"):
             return "Bind the edit to a design inventory with list_seeds=true."
+        if source.get("edit") and arguments.get("edit") != source["edit"]:
+            return "Select an inventory filtered for the same edit as its consumer."
         rank = arguments.get("seed_rank", 1)
         count = arguments.get("seed_count", 1)
         available = source.get("top_k", 3)
@@ -57,6 +59,56 @@ def artifact_issue(tool, target, arguments, producer, path):
     elif needs_edit and not source.get("edit"):
         return "Retention gates require a fresh edit with parent metrics."
     return None
+
+
+def bind_inventory_filters(changes, existing_steps, conversation_root):
+    """Propagate the required operation into new, single-purpose inventories.
+
+    Never change an existing inventory or resolve conflicting consumer edits by
+    picking one arbitrarily. A persisted unfiltered list may still contain the
+    explicitly selected compatible seed, checked at dispatch.
+    """
+    from .membrane import DESIGN, EDIT, RESULT
+    from .output_contract import output_path
+    from .workflow_patch import WorkflowContractError
+
+    existing = {step['step_id'] for step in existing_steps}
+    inventories = {}
+    required = {}
+    for change in changes:
+        node = change.get('node') or {}
+        args = node.get('arguments') or {}
+        if (change.get('operation') == 'upsert' and node.get('tool') == DESIGN
+                and args.get('list_seeds') is True and change['step_id'] not in existing
+                and 'edit' not in args and 'edit' not in (node.get('input_bindings') or {})):
+            base = args.get('output_dir') or conversation_root
+            for output in node.get('expected_outputs') or ():
+                path = output_path(output, base)
+                if path.name == RESULT:
+                    inventories[path] = change
+    if not inventories:
+        return []
+    for change in changes:
+        node = change.get('node') or {}
+        args = node.get('arguments') or {}
+        if (node.get('tool') == DESIGN and not args.get('list_seeds')
+                and isinstance(args.get('edit'), str) and args['edit'] in EDIT
+                and isinstance(args.get('input_path'), str)):
+            path = Path(args['input_path'])
+            if path in inventories:
+                required.setdefault(path, set()).add(args['edit'])
+    receipts = []
+    for path, edits in required.items():
+        source = inventories[path]
+        if len(edits) != 1:
+            raise WorkflowContractError('seed inventory has incompatible edit requirements', {
+                'step_id': source['step_id'], 'executed': False, 'edits': sorted(edits),
+                'next_action': 'Use a separate compatible inventory for each required edit.'})
+        edit, = edits
+        source['node']['arguments']['edit'] = edit
+        receipts.append(dict(step_id=source['step_id'], tool=DESIGN, parameter='edit',
+                             value=edit, source='downstream_edit_requirement'))
+    return receipts
 
 
 def cif_input_candidates(tool, arguments, nodes, ancestors, conversation_root):

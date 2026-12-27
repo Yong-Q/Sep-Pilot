@@ -140,3 +140,27 @@ def test_two_structure_sources_require_explicit_selection(tmp_path):
     consumer["node"]["input_bindings"] = {"cif_path": {"step_id": "source", "output_index": 1}}
     bound = compile_dataflow_bindings([source, consumer], get_registry(), tmp_path, tmp_path)
     assert bound[1]["node"]["arguments"]["cif_path"] == str(tmp_path / "b.cif")
+
+
+@pytest.mark.parametrize('edit', ['remove_F', 'CF3_to_CH3', 'add_F'])
+def test_downstream_edit_filters_fresh_inventory_before_submission(tmp_path, edit):
+    source = step('seeds', DESIGN, list_seeds=True, frank_wolfe=True, top_k=2)
+    consumer = step('build', DESIGN, ['seeds'], edit=edit, seed_count=2)
+    compiled = compile_workflow_changes([consumer, source], get_registry(), tmp_path, tmp_path/'runs/u/c')
+    assert compiled.changes[1]['node']['arguments']['edit'] == edit
+    assert 'edit' not in source['node']['arguments']
+    assert any(entry.get('source') == 'downstream_edit_requirement' and entry['value'] == edit
+               for entry in compiled.defaults_applied)
+
+
+def test_inventory_filter_cannot_change_existing_or_override_incompatible_selection(tmp_path):
+    unfiltered = step('seeds', DESIGN, list_seeds=True)
+    a = step('a', DESIGN, ['seeds'], edit='remove_F')
+    b = step('b', DESIGN, ['seeds'], edit='add_F')
+    with pytest.raises(WorkflowContractError):
+        plan(tmp_path, unfiltered, a, b)
+    with pytest.raises(WorkflowContractError):
+        plan(tmp_path, inventory('seeds'), b)
+    existing = plan(tmp_path, unfiltered)['seeds']
+    assert set(plan(tmp_path, a, existing=[existing])) == {'a'}
+    assert 'edit' not in existing['arguments']
