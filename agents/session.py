@@ -3180,6 +3180,15 @@ class Session:
             # Query results may describe failed JOBS or contain arbitrary files.
             if not name or name.startswith('handoff_to_'):
                 continue
+            if name == 'get_tool_schema':
+                lookup = result_object(tr.get('content', ''))
+                if (lookup.get('error_kind') == 'schema_lookup_miss'
+                        and lookup.get('error') == 'unknown concrete tool'
+                        and lookup.get('executed') is False and lookup.get('read_only') is True
+                        and not (lookup.get('isError') or lookup.get('is_error'))):
+                    # Keep the miss in the transcript, with registry suggestions.
+                    # No execution occurred, so no repair incident is needed.
+                    continue
             reason = tool_failure_reason(name,tr.get('content', ''))
             if reason:
                 failures.append((name, reason))
@@ -5345,6 +5354,9 @@ class Session:
             _all_tc_count = sum(1 for t in self.memory.tool_call_log)
             _force_handoff_mode = (
                 agent.name == "lead-orchestrator" and _ho_count == 0
+                # The native DAG gate forbids legacy specialist handoffs, even
+                # before activation. Never require one to continue planning.
+                and not (self._current_line_id and self._on_workflow_start)
                 and (_tc_count >= 4 or _all_tc_count >= 8)
                 and not (self._runtime_snapshot and self._runtime_snapshot())
             )

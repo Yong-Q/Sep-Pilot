@@ -340,7 +340,27 @@ class ToolRegistry:
 
     def tool_schema(self, name):
         tool = self.get(name)
-        if not tool: return {'error': 'unknown concrete tool', 'tool': name}
+        if not tool:
+            # A lookup miss is useful discovery feedback, not a failed job.
+            # Rank only registered tools. Never resolve or execute a guess.
+            from difflib import SequenceMatcher
+            query = str(name)[:128].lower()
+            tokens = set(re.findall(r'[a-z0-9]+', query))
+            def relevance(item):
+                candidate = item.name.lower()
+                parts = set(candidate.split('_'))
+                words = set(re.findall(r'[a-z0-9]+', item.description[:300].lower()))
+                similar = SequenceMatcher(None, query, candidate).ratio()
+                score = 2 * len(tokens & parts) + len((tokens - parts) & words) + similar
+                return score, similar
+            ranked = sorted(self._tools.values(), key=relevance, reverse=True)
+            suggestions = [{'name': item.name, 'description': item.description[:240]}
+                           for item in ranked[:4] if relevance(item)[0] >= 0.65]
+            return {'ok': False, 'read_only': True, 'error': 'unknown concrete tool',
+                    'error_kind': 'schema_lookup_miss', 'tool': name, 'executed': False,
+                    'related_capabilities': suggestions,
+                    'next_action': 'Inspect a matching registered name with get_tool_schema. '
+                                   'No tool was executed. If none fits, report the capability gap.'}
         result={'ok': True, 'read_only': True, **copy.deepcopy(tool.to_claude_schema()),
                 'note': 'Schema discovery is not permission to execute; assigned agent capability and argument guards still apply.'}
         if name in {'run_bash','write_file'} and self.get('run_analysis_sandbox'):
