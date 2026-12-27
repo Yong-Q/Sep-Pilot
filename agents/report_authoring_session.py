@@ -155,7 +155,8 @@ class NativeReportModelBridge:
                 # A provider can reject its own generated argument JSON before
                 # returning a Message. Retry this exact formatting failure once;
                 # do not retry authority changes, unexpected tools or API faults.
-                protocol=(isinstance(error,(json.JSONDecodeError,ReportStageSchemaError))or
+                from .codex_provider import CodexToolArgumentError
+                protocol=(isinstance(error,(json.JSONDecodeError,ReportStageSchemaError,CodexToolArgumentError))or
                     'Unable to parse tool parameter JSON from model.'in str(error)or
                     str(error)=='model report stage returned invalid JSON schema')
                 if not protocol:raise

@@ -128,3 +128,34 @@ def test_native_rows_missing_cells_preserved_and_limits_not_raised(tmp_path):
     assert tables[0]['rows'][-1]['Temp']is None and tables[0]['native_context']['complete']is False
     with pytest.raises(ValueError,match='chunked'):append_thermo_tables(raw,fact,'S1',[],max_rows=1)
     assert tables[0]['native_context']['native_steps']==10 and tables[0]['row_count']==2
+
+
+def test_codex_bad_plot_json_returns_to_author_before_sandbox(tmp_path):
+    from agents.codex_provider import CodexToolArgumentError, CodexToolCallError
+    from agents.figure_authoring import PLOT_SCHEMA
+    owner = {'username': 'u', 'conv_id': 'c'}
+    root = tmp_path / 'runs/u/c'
+    (root / 'evidence').mkdir(parents=True)
+    packet = dict(owner=owner, packet_sha256='a' * 64, report_step='chart', report_token='attempt')
+    actor = ReportStageSession(config=AgentConfig(api_key='test', project_root=tmp_path))
+    actor._evidence_root = root / 'evidence'
+    actor._on_checkpoint = lambda *args: None
+    actor._report_stage_return_schema = PLOT_SCHEMA
+    bridge = NativeReportModelBridge(root, owner, packet['packet_sha256'], actor_factory=lambda _: actor,
+        checkpoint_paths={'plot': root / 'checkpoint.json'}, control_valid=lambda: True)
+    requests = []
+
+    def model(role):
+        requests.append(json.loads(actor.messages[0]['content'])['request'])
+        if len(requests) == 1:
+            raise CodexToolArgumentError((CodexToolCallError('call', 'return_report_stage_data', 'bad'),))
+        data = {'plot': dict(input_ids=['J1'], script='print(1)', rationale='test', limitations=[])}
+        return SimpleNamespace(content=[TextBlock(type='text', text=json.dumps(data))])
+
+    actor._call_api = model
+    role = SimpleNamespace(get_instructions=lambda _: 'return plot data')
+    _, result, _ = bridge._request_data(actor, role, 'plot', 'plot', {'packet': packet}, packet, 'analyst', [])
+    assert result['plot']['input_ids'] == ['J1']
+    assert len(requests) == 2
+    assert requests[1]['native_protocol_feedback']['error_kind'] == 'model_return_json_invalid'
+    assert bridge.format_corrections == 1

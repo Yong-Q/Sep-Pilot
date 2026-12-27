@@ -184,3 +184,51 @@ def test_missing_synthetic_auth_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'missing-home'))
     with pytest.raises(CodexProviderError, match='account is unavailable'):
         call_codex_model('', [], TOOLS)
+
+
+def test_slow_reader_receives_entire_large_prompt_and_eof(tmp_path):
+    import hashlib
+    prompt = "乙烯 / ethane\n" * 50000
+    command = [sys.executable, "-B", "-c",
+               "import sys, time, hashlib; time.sleep(.45); "
+               "print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())"]
+    receipt = _invoke_cli(command, input=prompt, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=4, env={}, cwd=tmp_path)
+    assert receipt.returncode == 0
+    assert receipt.stdout.strip() == hashlib.sha256(prompt.encode()).hexdigest()
+    assert {p.name for p in tmp_path.iterdir()} == {'runtime', 'fake-codex-home'}
+
+
+def test_slow_reader_remains_interruptible_before_stdin_read(tmp_path):
+    started = time.monotonic()
+    with pytest.raises(_CodexInterrupted):
+        _invoke_cli([sys.executable, '-B', '-c', 'import time; time.sleep(20)'],
+                    input='x' * 500000, text=True, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, timeout=8, env={}, cwd=tmp_path,
+                    interrupted=lambda: time.monotonic() - started > .3)
+    assert time.monotonic() - started < 3
+
+
+def test_private_plot_schema_preserves_python_and_math_without_nested_json(monkeypatch):
+    from agents.figure_authoring import PLOT_SCHEMA
+    from agents.codex_provider import _plot_response_schema
+    tool = {'name': 'return_report_stage_data', 'input_schema': PLOT_SCHEMA}
+    choice = {'type': 'tool', 'name': tool['name']}
+    payload = {'plot': {'script': 'label = r"$\\mathrm{C_2H_4}$"\nprint(label)',
+                        'input_ids': ['T1'], 'rationale': 'paired data', 'limitations': []}}
+
+    def invoke(command, **kwargs):
+        root = kwargs['cwd']
+        schema = json.loads((root / 'reply.schema.json').read_text())
+        assert set(schema['properties']) == {'plot'}
+        assert 'arguments_json' not in kwargs['input']
+        (root / 'answer.json').write_text(json.dumps(payload))
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    monkeypatch.setattr('agents.codex_provider._invoke_cli', invoke)
+    result = call_codex_model('plot', [], [tool], tool_choice=choice)
+    assert len(result.content) == 1 and result.content[0].input == payload
+    assert result.content[0].name == choice['name']
+    assert _plot_response_schema([tool], None) is None
+    assert _plot_response_schema([tool, *TOOLS], choice) is None
+    assert _plot_response_schema([dict(tool, input_schema={})], choice) is None
