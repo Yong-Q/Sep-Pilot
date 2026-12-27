@@ -239,6 +239,15 @@ class NativeReportModelBridge:
         if phase=='plot':
             from .plot_sandbox_worker import native_png_output_contract
             instruction+=' Use request.figure_style as the project default ahead of generic style guidance. User styling overrides defaults. Prefer the preloaded settings; leave savefig dpi unset for automatic sizing. '
+            instruction += (
+                " For mixed CJK and Latin labels, keep the preloaded font fallback list. "
+                "Check actual glyph coverage using matplotlib.font_manager and FT2Font.get_charmap() "
+                "before choosing a specific family. Keep CJK prose outside mathtext and use mathtext "
+                "only for formulas, subscripts and exponents. Check minus signs, units and Greek symbols "
+                "when drawing the canvas. Resolve missing glyph warnings before export. "
+                "If the requested script lacks font support, preserve identifiers and units, use short "
+                "readable equivalents where permitted, and disclose the substitution in limitations."
+            )
             instruction+=' Runtime output bounds (enforced by the trusted worker): '+json.dumps(native_png_output_contract(),sort_keys=True)+'. This runtime contract takes precedence over generic publication/export guidance. Choose your own layout and reconcile physical inches times savefig DPI with both pixel bounds; do not assume a high DPI is always acceptable. The same readonly contract is available at /inputs/output_contract.json. '
             instruction+=' This sandbox accepts only PNG files under /output. Native code already retains original source tables and manifests; do not echo CSV/JSON/PDF/SVG or other auxiliary files into /output even if general publishing guidance suggests source-data exports. Choose fonts installed in the isolated environment; host user font paths are unavailable. Prefer a small number of clean panels. Put long provenance/method text in the report rather than a dense figure footer. For simulation logs, separate stage-delimited run blocks and minimization iterations; do not join them as a single time series. On repair inspect supplied previous PNG pixels, exact previous script and concrete reviewer feedback, simplifying where possible.'
         instruction+='''
@@ -271,16 +280,13 @@ returns data and never executes code. No fenced JSON or evidence-index report.
             instruction+=' Select the blocks and variables relevant to the requested conclusion, and state that selection in rationale. A figure need not visualize every source block or field; complete data remain in source and report. Prefer available_inputs native_structure readonly JSON when provided. Each native execution block/table stays distinct; never flatten them into a single trajectory.'
         guidance=[]
         if self.guidance_reader is not None:
-            requested=(['nature-figure/static/core/contract.md','nature-figure/static/core/stance.md',
-                        'nature-figure/static/fragments/backend/python.md']if phase in{'plot','visual'}else
-                       ['nature-writing/static/core/stance.md','nature-writing/static/core/workflow.md',
-                        'nature-writing/static/core/output-format.md'])
-            requested.append('result-guidance/evidence-closure.md')
-            loaded=self.guidance_reader(requested)
-            if not isinstance(loaded,dict) or loaded.get('ok')is not True:
-                raise ValueError('writing guidance failed integrity verification')
-            guidance=[{'path':v['path'],'sha256':v['sha256'],'text':v['text']}
-                      for v in loaded.get('files',[])]
+            from .result_guidance import stage_guidance
+            guidance = stage_guidance(phase, payload, self.guidance_reader)
+            instruction += (
+                " Use the supplied pages as optional technique references. Follow the approved task, "
+                "evidence scope, runtime limits and return schema ahead of examples or publication advice. "
+                "Never import example data, dimensions, or claims into the result."
+            )
         role=replace(ANALYST if phase in{'plot','visual'}else COMMUNICATOR,name=label,functions=[],handoff_to=[],max_turns=1,
             instructions=instruction,skill_files=[])
         # The report actor has private context; no mutable parent conversation
