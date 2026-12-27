@@ -566,6 +566,8 @@ def _artifact_candidate(producer_id, node, output_index, target, consumer_tool,
     path = output_path(output, base)
     wildcard = contract["kind"] == "file" and any(char in path.name for char in "*?[")
     if _expects_directory(target, consumer_tool, consumer_arguments):
+        if target in {"cif_dir", "cif_path"} and contract["kind"] == "file" and path.suffix.lower() != ".cif":
+            return None
         path = path if contract["kind"] == "directory" else path.parent
         kind = "directory"
     elif target in _FILE_ARGUMENTS or (
@@ -576,12 +578,13 @@ def _artifact_candidate(producer_id, node, output_index, target, consumer_tool,
     else:
         path = path.parent if wildcard else path
         kind = "directory" if contract["kind"] == "directory" or wildcard else "file"
-    return {
-        "step_id": producer_id,
-        "output_index": output_index,
-        "path": str(path),
-        "kind": kind,
-    }
+    candidate = dict(step_id=producer_id, output_index=output_index, path=str(path), kind=kind)
+    if kind == "file":
+        from .workflow_input_contracts import artifact_issue
+        issue = artifact_issue(consumer_tool, target, consumer_arguments, node, path)
+        if issue:
+            candidate["issue"] = issue
+    return candidate
 
 
 def compile_dataflow_bindings(changes, registry, project_root, conversation_root,
@@ -589,6 +592,8 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
     """Resolve approved ancestor artifacts into concrete consumer path arguments."""
     from .workflow_patch import WorkflowContractError
     from .workspace import PATH_ARGUMENTS
+    from .workflow_input_contracts import cif_input_candidates, membrane_input_issue, required_path_inputs
+    from .membrane import ADAPTERS
 
     result = copy.deepcopy(changes)
     nodes, order, ancestors, upserts = _graph_context(result, existing_steps)
@@ -635,12 +640,21 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                     'next_action':'Use these exact file paths as expected_outputs; each corresponds to an explicitly declared output in the fresh sandbox directory. Do not use recursive globs or create the files during planning.'})
         properties = tool.input_schema.get("properties", {})
         required = set(tool.input_schema.get("required", []))
+        required.update(required_path_inputs(node["tool"], arguments))
         bindings = node.get("input_bindings", {})
         if not isinstance(bindings, dict):
             raise WorkflowContractError("input_bindings must be an object", {
                 "step_id": step_id, "tool": node.get("tool"),
                 "next_action": "Map each consumer argument to {step_id, output_index}.",
             })
+
+        # A literal or placeholder-expanded receipt must identify the same
+        # type of ancestor as a structured binding.
+        if (node["tool"] in ADAPTERS and isinstance(arguments.get("input_path"), str)
+                and "input_path" not in bindings):
+            issue = membrane_input_issue(node["tool"], arguments, nodes, ancestors[step_id], conversation_root)
+            if issue:
+                raise WorkflowContractError(issue, dict(step_id=step_id, parameter="input_path"))
 
         for target, binding in bindings.items():
             if isinstance(binding,dict) and 'json_pointer' in binding:
@@ -697,6 +711,10 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                     "parameter": target, "binding": copy.deepcopy(binding),
                     "next_action": "Select an in-range compatible expected_outputs entry.",
                 })
+            if candidate.get("issue"):
+                raise WorkflowContractError(candidate["issue"], {
+                    "step_id": step_id, "parameter": target, "binding": binding,
+                })
             existing = arguments.get(target)
             if existing is not None and str(Path(str(existing)).resolve()) != candidate["path"]:
                 raise WorkflowContractError("workflow input binding conflicts with an explicit argument", {
@@ -707,15 +725,30 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                 })
             arguments[target] = candidate["path"]
 
+        structures = cif_input_candidates(node["tool"], arguments, nodes, ancestors[step_id], conversation_root)
+        if len(structures) > 1:
+            raise WorkflowContractError("Multiple CIF inputs require an explicit binding", {
+                "step_id": step_id, "binding_candidates": structures,
+                "next_action": "Select cif_path for one structure or cif_dir for a declared batch.",
+            })
+        if structures:
+            choice = structures[0]
+            arguments[choice["parameter"]] = choice["path"]
+
         for target in sorted(required & PATH_ARGUMENTS - set(arguments)):
             candidates = []
+            rejected = []
             if _is_bindable_input(node.get("tool", ""), target, arguments):
                 for producer_id in sorted(ancestors[step_id]):
                     for output_index in range(len(nodes[producer_id].get("expected_outputs", []))):
                         candidate = _artifact_candidate(
                             producer_id, nodes[producer_id], output_index, target,
                             node.get("tool", ""), conversation_root, arguments)
-                        if candidate is not None:
+                        if candidate is None:
+                            continue
+                        if candidate.get("issue"):
+                            rejected.append(candidate)
+                        else:
                             candidates.append(candidate)
             unique = {}
             for candidate in candidates:
@@ -728,12 +761,14 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                 "step_id": step_id, "tool": node.get("tool"),
                 "missing_parameters": [target],
                 "binding_candidates": candidates,
+                "rejected_outputs": rejected,
                 "input_schema": copy.deepcopy(tool.input_schema),
-                "next_action": (
+                "next_action": rejected[0]["issue"] if rejected and not candidates else (
                     "Add input_bindings selecting one dependency ancestor output; do not ask the user "
                     "for this internal path."
                 ),
             })
+
     return result
 
 
@@ -753,6 +788,15 @@ def compile_workflow_changes(changes, registry, project_root, conversation_root,
         changes, conversation_root, existing_steps=existing_steps,
         target_plan_version=target_plan_version, source_evidence=source_evidence,
         expansion_receipts=report_receipts)
+    # Resolve deterministic output defaults before consumers reference them.
+    from .membrane import ADAPTERS
+    for change in compiled:
+        node = change.get("node") or {}
+        if (change.get("operation") == "upsert" and node.get("tool") in ADAPTERS
+                and isinstance(change.get("step_id"), str)
+                and isinstance(node.get("arguments", {}), dict)
+                and "output_dir" not in node.get("arguments", {})):
+            change["node"] = complete_compute_contract(node, change["step_id"], project_root, conversation_root)
     compiled = resolve_workflow_placeholders(
         compiled, conversation_root, existing_steps=existing_steps)
     for change in compiled:
