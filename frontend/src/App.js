@@ -995,7 +995,6 @@ export default function App() {
   const chatRef = useRef(null);
   const workflowSnapshotRef = useRef({});
   const workflowCacheRef = useRef({});
-  const eventAnswerUidRef = useRef('');
   const historiesRef = useRef(new Map());
   const selectionRef = useRef({ owner: null, convId: '', epoch: 0 });
   const authEpochRef = useRef({ owner: null, epoch: 0 });
@@ -1067,6 +1066,47 @@ export default function App() {
     const detail = await readJsonResponse(response);
     return commitHistory(ticket, detail);
   }, [historyTicket, commitHistory]);
+  // SSE and both pollers can observe the same completed turn. Share only
+  // terminal reads, since a post-ack history can predate the final answer.
+  const terminalHistory = useCallback((ticket, uid, confirmed = false) => {
+    const entry = getHistory(ticket.owner, ticket.convId);
+    const key = JSON.stringify([ticket.epoch, ticket.generation, uid || '']);
+    if (confirmed) entry.completedHistory = key;
+    if (entry.completedHistory === key) return Promise.resolve('loaded');
+    if (entry.terminalRead?.key === key) return entry.terminalRead.promise;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const read = { key, controller };
+    entry.terminalRead = read;
+    read.promise = (async () => {
+      try {
+        const response = await fetch(API + '/conversations/' + ticket.convId,
+          { headers: authHeaders(), signal: controller.signal });
+        if (!response.ok) return 'offline';
+        const detail = await readJsonResponse(response);
+        if (controller.signal.aborted || entry.terminalRead !== read || !currentTicket(ticket) ||
+            (uid && entry.turnUid !== String(uid)) || (detail.conv_id && detail.conv_id !== ticket.convId) ||
+            (uid && detail.current_uid && String(detail.current_uid) !== String(uid))) return 'stale';
+        if (uid && !detail.current_uid && !detail.messages?.length) return 'stale';
+        const scope = detail.workflow?.scope;
+        if (scope && (scope.username !== ticket.owner || scope.conv_id !== ticket.convId)) return 'stale';
+        if (!commitHistory(ticket, detail)) return 'stale';
+        if (detail.is_processing) {
+          setProcessing(true);
+          return 'stale';
+        }
+        entry.completedHistory = key;
+        return 'loaded';
+      } catch (_) {
+        // A later event or poll can still recover this exact turn.
+        return 'offline';
+      } finally {
+        clearTimeout(timeout);
+        if (entry.terminalRead === read) entry.terminalRead = null;
+      }
+    })();
+    return read.promise;
+  }, [commitHistory, currentTicket, getHistory]);
   const acceptWorkflow = useCallback((next, expectedConvId) => {
     if (!next || next.scope?.conv_id !== expectedConvId || next.scope.username !== selectionRef.current.owner) return;
     const revision = Number(next.snapshot_at || 0);
@@ -1184,7 +1224,11 @@ export default function App() {
           acceptWorkflow(d.workflow, convId);
         }
       }).catch(() => {});
-    return () => { active = false; };
+    return () => {
+      active = false;
+      entry.terminalRead?.controller.abort();
+      entry.terminalRead = null;
+    };
   }, [user, convId, acceptWorkflow, historyTicket, getHistory, commitHistory, acceptStatus]);
 
   // Authenticated server-sent workflow events. Native EventSource cannot send
@@ -1235,17 +1279,8 @@ export default function App() {
       }
       setProcessing(false);
       setPartial(null);
-      const answerKey = convId + ':' + (data.uid || 'idle');
-      if (eventAnswerUidRef.current === answerKey) return;
-      eventAnswerUidRef.current = answerKey;
-      if (confirmedDetail) return;
-      try {
-        const response = await fetch(API + '/conversations/' + convId, { headers: authHeaders() });
-        if (!response.ok || !active) return;
-        const detail = await readJsonResponse(response);
-        if (!active) return;
-        commitHistory(ticket, detail);
-      } catch (_) {}
+      // A slow history server must not stall the SSE reader or later DAG frames.
+      void terminalHistory(ticket, data.uid, confirmedDetail);
     };
     followWorkflowEvents({
       url: API + '/conversations/' + convId + '/events',
@@ -1257,13 +1292,13 @@ export default function App() {
       },
     });
     return () => { active = false; controller.abort(); };
-  }, [user, convId, acceptWorkflow, historyTicket, acceptStatus, commitHistory, currentTicket, getHistory, currentWorkflow]);
+  }, [user, convId, acceptWorkflow, historyTicket, acceptStatus, commitHistory, currentTicket, getHistory, currentWorkflow, terminalHistory]);
 
   // Main model can be idle while workers run. Keep the selected conversation
   // observable and wake the progress poll when a lifecycle event starts a turn.
   useEffect(() => {
     if (!user || !convId || processing) return;
-    let active = true, inFlight = false, seenUid = null, controller = null;
+    let active = true, inFlight = false, controller = null;
     const pollIdle = async () => {
       if (!active || inFlight) return;
       inFlight = true;
@@ -1283,16 +1318,7 @@ export default function App() {
           setProcessing(true);
           return;
         }
-        if (d.uid && d.uid !== seenUid) {
-          const mr = await fetch(API + '/conversations/' + convId,
-            { headers: authHeaders(), signal: controller.signal });
-          if (!mr.ok || !active) return;
-          const md = await readJsonResponse(mr);
-          if (!active) return;
-          if (!commitHistory(ticket, md)) return;
-          seenUid = d.uid;
-          if (md.is_processing) setProcessing(true);
-        }
+        if (d.uid) await terminalHistory(ticket, d.uid);
       } catch (_) {
         // Transient network loss must not erase messages/goal or start tasks.
       } finally {
@@ -1303,17 +1329,22 @@ export default function App() {
     pollIdle();
     const interval = setInterval(pollIdle, 30000);
     return () => { active = false; clearInterval(interval); controller?.abort(); };
-  }, [user, convId, processing, acceptWorkflow, historyTicket, acceptStatus, commitHistory]);
+  }, [user, convId, processing, acceptWorkflow, historyTicket, acceptStatus, terminalHistory]);
 
   // poll progress while processing
   useEffect(() => {
     if (!processing || !convId) return;
     let active = true;
-    let reloadDone = false;  // 只执行一次完成后的消息回填，避免重复 fetch
+    let inFlight = false;
+    let controller;
     const poll = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
       const ticket = historyTicket(user, convId);
       try {
-        const res = await fetch(API + '/latest_answer?conv_id=' + convId, { headers: authHeaders() });
+        const res = await fetch(API + '/latest_answer?conv_id=' + convId, { headers: authHeaders(), signal: controller.signal });
         if (!res.ok || !active) return;
         const d = await readJsonResponse(res);
         if (!active || !acceptStatus(ticket, d)) return;
@@ -1331,22 +1362,14 @@ export default function App() {
         setQueuedRedirect(d.queued_redirect || '');
         acceptWorkflow(d.workflow, convId);
         if (d.done) {
-          if (!active || reloadDone) return;
-          reloadDone = true;
-          // ⚠️ 关键顺序：必须先回填最终消息，再 setProcessing(false)。
-          // processing 是本 effect 的依赖，setProcessing(false) 会触发 effect
-          // cleanup → active=false；若在它之前发起的 await fetch 尚未返回，
-          // continuation 会因 `if (!active) return` 跳过 reload——最终答复
-          // 既被 setPartial(null) 清掉、又没进 messages，"响应消失"。
-          // 先 reload：此时 active 仍为 true（processing 还没改）。
-          const mr = await fetch(API + '/conversations/' + convId, { headers: authHeaders() });
-          if (!active || !currentTicket(ticket)) return;
-          if (mr.ok) {
-            const md = await readJsonResponse(mr);
-            if (!commitHistory(ticket, md)) return;
-          } else {
-            // reload 失败兜底：把 d.answer 直接补进 messages，保证答复不消失
-            setMessages(p => [...p, { role: 'assistant', content: d.answer || '', timestamp: Date.now() / 1000 }]);
+          const history = await terminalHistory(ticket, d.uid);
+          if (!active || !currentTicket(ticket) || getHistory(user, convId).statusRead !== ticket.readId) return;
+          if (history === 'stale') return;
+          if (history === 'offline') {
+            if (!d.answer) return;
+            // The status endpoint can still return the final reply while the
+            // history endpoint is offline. The idle poll will reconcile it.
+            setMessages(previous => [...previous, { role: 'assistant', content: d.answer, timestamp: Date.now() / 1000 }]);
           }
           setProcessing(false);
           setInterruptRequested(false);
@@ -1354,11 +1377,16 @@ export default function App() {
           setPartial(null);
           loadConversations();
         }
-      } catch (e) {}
+      } catch (e) {
+        // Keep the last known status until the next poll.
+      } finally {
+        clearTimeout(timeout);
+        inFlight = false;
+      }
     };
     const id = setInterval(poll, 15000);
-    return () => { active = false; clearInterval(id); };
-  }, [user, processing, convId, loadConversations, acceptWorkflow, historyTicket, acceptStatus, commitHistory, currentTicket]);
+    return () => { active = false; clearInterval(id); controller?.abort(); };
+  }, [user, processing, convId, loadConversations, acceptWorkflow, historyTicket, acceptStatus, terminalHistory, currentTicket, getHistory]);
 
   const doNew = async () => {
     selectionRef.current.epoch += 1;

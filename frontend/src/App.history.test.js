@@ -434,3 +434,79 @@ test('a late detail response cannot override a newer SSE status or graph', async
   expect(dagLabel()).toBe('Compute：正在执行');
   expect(container.querySelector('.processing')).not.toBeNull();
 });
+
+const historyReads = () => server.requests.filter(item => item.url === '/api/conversations/one' && item.method === 'GET').length;
+
+test('slow final history does not block live DAG updates or trigger a second idle history request', async () => {
+  await mount();
+  await event({ done: false, uid: '100', revision: 1, workflow: workflowAt(1, 'running') });
+  const before = historyReads();
+  const history = deferred();
+  server.detailQueue.push(history);
+  server.answers.one = { done: true, uid: '100', conv_id: 'one' };
+  await event({ done: true, uid: '100', revision: 2, workflow: workflowAt(2, 'prefinish') });
+  await event({ done: true, uid: '100', revision: 3, workflow: workflowAt(3, 'succeeded') });
+  expect(dagLabel()).toBe('Compute：已完成');
+  expect(historyReads() - before).toBe(1);
+  history.resolve(response(detail([{ role: 'assistant', content: 'Scientific reply' }], { current_uid: '100' })));
+  await flush();
+  expect(container.textContent).toContain('Scientific reply');
+  expect(historyReads() - before).toBe(1);
+});
+
+test('a failed terminal history fetch is retried on another event for that same turn', async () => {
+  await mount();
+  await event({ done: false, uid: '100', revision: 1 });
+  const failed = deferred();
+  server.detailQueue.push(failed);
+  await event({ done: true, uid: '100', revision: 2 });
+  failed.reject(new Error('temporary network problem'));
+  await flush();
+  server.histories.one = detail([{ role: 'assistant', content: 'Recovered on next event' }], { current_uid: '100' });
+  await event({ done: true, uid: '100', revision: 3 });
+  expect(container.textContent).toContain('Recovered on next event');
+});
+
+test('a failed active poll history read cannot permanently lock message input', async () => {
+  jest.useFakeTimers();
+  await mount(); await send('Read the verified results');
+  const failed = deferred();
+  server.detailQueue.push(failed);
+  server.answers.one = { done: true, uid: '100', conv_id: 'one', answer: 'Completed analysis' };
+  await act(async () => jest.advanceTimersByTime(15000)); await flush();
+  failed.reject(new Error('history connection dropped')); await flush();
+  server.histories.one = detail([{ role: 'assistant', content: 'Completed analysis' }], { current_uid: '100' });
+  await act(async () => jest.advanceTimersByTime(15000)); await flush();
+  expect(container.querySelector('.processing')).toBeNull();
+  expect(container.textContent).toContain('Completed analysis');
+  expect(server.posts).toHaveLength(1);
+});
+
+test('an older terminal history cannot end a new lifecycle turn while polling', async () => {
+  jest.useFakeTimers();
+  await mount();
+  await event({ done: false, uid: '100', revision: 1 });
+  const history = deferred();
+  server.detailQueue.push(history);
+  server.answers.one = { done: true, uid: '100', conv_id: 'one' };
+  await act(async () => jest.advanceTimersByTime(15000)); await flush();
+  await event({ done: false, uid: '101', revision: 2, workflow: workflowAt(2, 'running') });
+  history.resolve(response(detail([{ role: 'assistant', content: 'Previous answer' }], { current_uid: '100' })));
+  await flush();
+  expect(container.querySelector('.processing')).not.toBeNull();
+  expect(dagLabel()).toBe('Compute：正在执行');
+});
+
+test('terminal poll falls back to its final reply when the history endpoint is offline', async () => {
+  jest.useFakeTimers();
+  await mount(); await send('Show the final report');
+  const failed = deferred();
+  server.detailQueue.push(failed);
+  server.answers.one = { done: true, uid: '100', conv_id: 'one', answer: 'Reply from terminal poll' };
+  await act(async () => jest.advanceTimersByTime(15000)); await flush();
+  server.detailQueue.push(deferred());
+  failed.resolve(response({}, 503)); await flush();
+  expect(container.querySelector('.processing')).toBeNull();
+  expect(container.textContent).toContain('Reply from terminal poll');
+  expect(server.posts).toHaveLength(1);
+});
