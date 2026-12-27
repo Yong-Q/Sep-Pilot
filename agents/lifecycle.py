@@ -186,6 +186,19 @@ def superseded_runtime_event(event, runtime):
         if type(proposed) is int and type(version) is int and 0 < proposed <= version:
             return True
     node = nodes.get(payload.get('step_id'))
+    if (node is None and event.get('kind') in {'worker_failed', 'worker_uncertain',
+            'worker_prefinish', 'worker_validation_failed', 'worker_recovery_ready'}
+            and payload.get('correlation_token') and payload.get('step_id')
+            and type(payload.get('plan_version')) is int and type((runtime or {}).get('plan_version')) is int
+            and 0 < payload['plan_version'] < runtime['plan_version']):
+        # A removed step has no current node for the usual token check.
+        # Only retire the exact attempt recorded under the older plan.
+        for previous in runtime.get('plan_history') or ():
+            if not isinstance(previous, dict) or previous.get('plan_version') != payload['plan_version']:
+                continue
+            prior = (previous.get('nodes') or {}).get(payload['step_id']) or {}
+            if prior.get('token') == payload['correlation_token']:
+                return True
     if event.get('kind') == 'worker_scientific_review_blocked':
         binding = payload.get('review_binding') or {}
         if binding and (not node or node.get('status') != 'prefinish'

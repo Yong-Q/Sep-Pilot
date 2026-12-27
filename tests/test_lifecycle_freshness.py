@@ -26,3 +26,16 @@ def test_completed_state_supersedes_old_phase_of_same_attempt():
         'step_id': 'generate', 'correlation_token': 'current'}}, runtime)
     assert not superseded_runtime_event({'kind': 'user_paused', 'payload': {}}, runtime)
     assert not superseded_runtime_event({'kind': 'worker_failed', 'payload': {'step_id': 'unknown'}}, runtime)
+
+
+def test_removed_attempt_requires_exact_historical_proof():
+    payload = dict(step_id='old_plot', plan_version=1, correlation_token='prior')
+    event = dict(kind='worker_failed', payload=payload)
+    archived = dict(plan_version=1, nodes={'old_plot': {'token': 'prior'}})
+    current = dict(plan_version=2, nodes={'new_plot': {'status': 'running'}}, plan_history=[archived])
+    assert superseded_runtime_event(event, current)
+    assert not superseded_runtime_event(event, dict(current, plan_history=[]))
+    assert not superseded_runtime_event(event, dict(current, plan_version=1))
+    assert not superseded_runtime_event(dict(event, kind='worker_user_message'), current)
+    assert not superseded_runtime_event(dict(event, payload=dict(payload, correlation_token='other')), current)
+    assert not superseded_runtime_event(event, dict(current, nodes=archived['nodes']))
