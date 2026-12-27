@@ -178,6 +178,12 @@ class ToolRegistry:
         issues: List[str] = []
         if name in membrane.ADAPTERS:
             issues.extend(membrane.argument_issues(name, params))
+        if name == 'build_guest_forcefield':
+            source = params.get('input_path')
+            if isinstance(source, str) and Path(source).suffix.lower() not in {'.mol', '.mol2', '.sdf'}:
+                issues.append('input_path: supply MOL, MOL2 or SDF with verified bonds. XYZ coordinates alone lack bond orders.')
+            if type(params.get('charge', 0)) is not int:
+                issues.append('charge: supply the integer net charge of the guest molecule')
         # ``charge_method`` was a misleading public name: Ewald/Wolf select
         # the RASPA electrostatics summation algorithm; they do not assign
         # framework charges.  Accept persisted legacy nodes by normalizing the
@@ -1262,17 +1268,29 @@ cd {shlex.quote(output_dir)}
 
 def _exec_guest_ff(p: Dict[str, Any]) -> Any:
     """Submit guest forcefield build via SLURM."""
-    config = get_config()
-    name = p.get("name", "CO2")
-    output_dir = p.get("output_dir", _ws("ff"))
-    script = str(config.project_root / "scripts" / "build_guest_forcefield.py")
     import shlex
-    input_path = p.get('input_path')
-    input_option = f' --input {shlex.quote(input_path)}' if input_path else ''
+    from .installations import guest_forcefield_installation
+    from .workspace import resolve_project_path
 
+    root = get_config().project_root
+    if not p.get('input_path') or type(p.get('charge', 0)) is not int:
+        return {'submitted': False, 'error': 'Supply input_path (MOL, MOL2 or SDF) and an integer guest charge'}
+    name = p['name']
+    input_path = resolve_project_path(p['input_path'], root)
+    output_dir = str(resolve_project_path(p['output_dir'], root))
+    if input_path.suffix.lower() not in {'.mol', '.mol2', '.sdf'}:
+        return {'submitted': False, 'error': 'Guest input requires MOL, MOL2 or SDF with verified bond orders'}
+    if not input_path.is_file() or not input_path.stat().st_size:
+        return {'submitted': False, 'error': f'Missing or empty guest molecule input: {input_path}'}
+    try:
+        python, script = guest_forcefield_installation(root)
+    except (OSError, ValueError, TypeError) as error:
+        return {'submitted': False, 'error': str(error), 'error_kind': 'guest_forcefield_installation'}
+    arguments = [str(python), str(script), '--name', name, '--outdir', output_dir,
+                 '--input', str(input_path), '--charge', str(p.get('charge', 0))]
     command = f"""set -euo pipefail
 mkdir -p {shlex.quote(output_dir)}
-python3 {shlex.quote(script)} --name {shlex.quote(name)} --outdir {shlex.quote(output_dir)}{input_option}
+{shlex.join(arguments)}
 """
     return slurm.submit_and_return(
         job_name=f"ff_{name}",
@@ -3369,15 +3387,17 @@ _SCHEMAS = {
         },
     },
     "build_guest_forcefield": {
-        "description": "Build a RASPA guest molecule force field package.",
+        "description": "Build a RASPA guest force field from MOL, MOL2 or SDF with explicit bond orders. XYZ alone is insufficient. Check the configured guest adapter with inspect_runtime.",
         "schema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Molecule name"},
-                "output_dir": {"type": "string", "description": "Output directory"},
-                "input_path": {"type": "string", "description": "Optional input file"},
+                "name": {"type": "string", "minLength": 1, "description": "Molecule name"},
+                "output_dir": {"type": "string", "minLength": 1, "description": "Output directory"},
+                "input_path": {"type": "string", "minLength": 1, "description": "MOL, MOL2 or SDF guest molecule file"},
+                "charge": {"type": "integer", "default": 0, "description": "Guest net molecular charge in elementary charge units"},
             },
-            "required": ["name", "output_dir"],
+            "required": ["name", "output_dir", "input_path"],
+            "additionalProperties": False,
         },
     },
     "run_cdft": {

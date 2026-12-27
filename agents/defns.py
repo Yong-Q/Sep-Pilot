@@ -581,7 +581,7 @@ HARNESS = Agent(
 - Check job: check_job(run_id=...)
 - Submit job: submit_job(command=..., work_dir=...)
 - Generate structure: generate_structure(task=..., output_dir=...)
-- Build forcefield: build_guest_forcefield(gas=..., output_dir=...)
+- Build guest force field: build_guest_forcefield(name=..., input_path=..., output_dir=..., charge=...) requires a MOL, MOL2 or SDF with verified bonds and an integer molecular charge (default 0). An xTB XYZ alone lacks bond orders.
 - Inspect path: inspect_path(path=...)
 - Inspect run: inspect_run(run_id=...)
 - Find CIF: find_cif(name=...)

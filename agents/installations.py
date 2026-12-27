@@ -119,6 +119,38 @@ def _gcmc_asset_selectors(tool, arguments):
     return selected
 
 
+def guest_forcefield_installation(project_root):
+    """Resolve the site adapter without importing it or running chemistry tools."""
+    from bimem_agent import paths
+    paths.load_runtime_config.cache_clear()
+    software = paths.get_runtime_section('software')
+    key = 'guest_forcefield_script'
+    if key in software:
+        raw = software[key]
+        if not isinstance(raw, str) or not Path(raw).is_absolute():
+            raise ValueError('software.guest_forcefield_script must be an absolute Python script path')
+        script = Path(raw)
+    else:
+        script = Path(project_root) / 'new_skill_test/molecule_forcefield_pipeline/scripts/build_guest_forcefield.py'
+    if not installation_file_available(script, 'data'):
+        raise ValueError('Configure software.guest_forcefield_script with an existing nonempty absolute adapter path')
+    limit = 2 * 1024 * 1024
+    with script.open('rb') as stream:
+        source = stream.read(limit + 1)
+    if len(source) > limit or not source.strip():
+        raise ValueError('software.guest_forcefield_script must be nonempty and at most 2 MiB')
+    if b'INCUBATOR_SCRIPTS' in source and b'from build_guest_forcefield import main' in source:
+        raise ValueError('Point software.guest_forcefield_script at the installed adapter, not the project wrapper')
+    try:
+        compile(source, str(script), 'exec')
+    except (SyntaxError, ValueError) as error:
+        raise ValueError(f'Invalid software.guest_forcefield_script: {error}') from error
+    python = paths.get_config_path('paths', 'agent_env_python')
+    if not installation_file_available(python, 'executable'):
+        raise ValueError('Configure paths.agent_env_python with an executable Python interpreter')
+    return python, script
+
+
 def _zeopp_installation():
     """Read the exact SDK resolver used by submission; never run network."""
     from .registry import _load_sdk_zeopp
@@ -171,6 +203,12 @@ def executor_fingerprint(tool, project_root):
     files.append(Path(os.environ['BIMEM_RUNTIME_CONFIG']).expanduser()
                  if os.environ.get('BIMEM_RUNTIME_CONFIG') else root / 'config/runtime.json')
     files.append(root / 'env/tools.json')
+    if tool == 'build_guest_forcefield':
+        try:
+            python, script = guest_forcefield_installation(root)
+        except (OSError, ValueError, TypeError):
+            return None
+        files.extend([script, python])
     if tool == 'run_pore_analysis':
         resolution=_zeopp_installation()
         if resolution.get('executable'):files.append(Path(resolution['executable']))
@@ -323,6 +361,14 @@ def inspect_installation(tool, arguments, config):
             check('interpreter', settings['python'], 'executable')
         except (OSError, ValueError, TypeError) as error:
             checks.append({'name': 'membrane', 'available': False, 'error': str(error)})
+    elif tool == 'build_guest_forcefield':
+        try:
+            interpreter, script = guest_forcefield_installation(root)
+            check('python', interpreter, 'executable')
+            check('guest_forcefield_script', script, 'data')
+        except (OSError, ValueError, TypeError) as error:
+            checks.append({'name': 'guest_forcefield_script', 'kind': 'adapter', 'available': False,
+                           'error': str(error)[:1000]})
     elif tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         check('raspa_executable', Path(config.raspa_path)/'bin/simulate', 'executable')
         try:
@@ -404,7 +450,13 @@ def inspect_installation(tool, arguments, config):
         checks.append({'name':'zeopp_executable_identity','kind':'bounded_content_proof','available':False,
             'error':'Zeo executable content cannot be stably verified within the 64 MiB limit'})
     from .runtime_health_probe import inspect_runtime_health
-    runtime_health = inspect_runtime_health(tool, arguments, config)
+    if tool == 'build_guest_forcefield':
+        available = all(item['available'] for item in checks)
+        runtime_health = {'profile': 'guest_forcefield_adapter', 'read_only': True,
+                          'ok': available, 'status': 'adapter_checked' if available else 'unavailable',
+                          'solver_verified': False, 'external_dependencies_verified': False}
+    else:
+        runtime_health = inspect_runtime_health(tool, arguments, config)
     return {'runtime_health_probe': runtime_health,
             'ok': bool(checks) and all(item['available'] for item in checks),
             'read_only': True, 'verified_tool': tool, 'checked_arguments': arguments,

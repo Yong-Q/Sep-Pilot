@@ -184,12 +184,23 @@ def test_vasp_non_submission_actions_never_submit(action, monkeypatch):
     ('run_xtb_optimize', {'input_path': 'sample with space.xyz', 'output_dir': 'out dir', 'gfn': 1, 'charge': -1, 'opt_level': 'tight'},
      ["'sample with space.xyz'", '--gfn 1', '--chrg -1', '--opt tight']),
     ('build_guest_forcefield', {'name': 'guest', 'input_path': 'input molecule.sdf', 'output_dir': 'out dir'},
-     ["--input 'input molecule.sdf'", "--outdir 'out dir'"]),
+     ['--charge 0']),
     ('run_md_optimize', {'cif_path': 'sample.cif', 'mode': 'md', 'temperature': 320, 'force_field': 'Dreiding', 'cutoff': 7},
      ['md_runtime.py', '"temperature": 320', '"force_field": "Dreiding"', '"cutoff": 7', '"executable": "/test/lmp"']),
 ])
 def test_advertised_parameters_reach_actual_compute_command(tool, params, expected, tmp_path, monkeypatch):
     captured = []
+    if tool == 'build_guest_forcefield':
+        from agents.config import AgentConfig
+        from bimem_agent import paths
+        adapter = tmp_path / 'guest adapter.py'
+        adapter.write_text('raise AssertionError("must not execute")')
+        (tmp_path / params['input_path']).write_text('fixture')
+        runtime = tmp_path / 'runtime.json'
+        runtime.write_text(json.dumps({'software': {'guest_forcefield_script': str(adapter)}}))
+        monkeypatch.setattr(paths, 'RUNTIME_CONFIG_PATH', runtime)
+        monkeypatch.setattr('agents.registry.get_config', lambda: AgentConfig(project_root=tmp_path))
+        expected = [*expected, f"--input '{tmp_path / params['input_path']}'", f"--outdir '{tmp_path / params['output_dir']}'"]
     if tool=='run_xtb_optimize':
         from agents.config import AgentConfig
         from bimem_agent import paths
