@@ -1022,12 +1022,54 @@ def _source_material_labels(source):
     return labels
 
 
+def _cites_structure_digest(sources, ids):
+    """Treat an algorithm name as metadata only when a cited CIF digest exists."""
+    for key in ids:
+        for document in sources[key].get("structured_data", []):
+            data = document.get("untrusted_content")
+            result = data.get("result") if isinstance(data, dict) else None
+            if not isinstance(result, dict):
+                continue
+            for field in ("predictions", "rows", "seed_rows", "candidates", "seed_references"):
+                records = result.get(field)
+                if isinstance(records, list) and any(
+                        isinstance(row, dict) and isinstance(row.get("cif_sha256"), str)
+                        and re.fullmatch(r"[a-f0-9]{64}", row["cif_sha256"])
+                        for row in records):
+                    return True
+    return False
+
+
 def _mask_source_material_labels(text, sources, ids):
+    if "sha-256" in text.lower() and "cif" in text.lower() and _cites_structure_digest(sources, ids):
+        text = re.sub(r"(?<![A-Za-z0-9_])SHA-256(?![A-Za-z0-9_]|[.]\d)", "SHA", text, flags=re.I)
     labels=set().union(*(_source_material_labels(sources[key]) for key in ids))
     for label in sorted(labels,key=len,reverse=True):
         text=re.sub(r'(?<![A-Za-z0-9_])'+re.escape(label)+r'(?![A-Za-z0-9_-])',
                     lambda match:' '*len(match.group()),text)
     return text
+
+
+def _asserts_proof(text):
+    """Check each proof predicate independently, including a later affirmative."""
+    predicates = r'证明|证实|\b(?:prove[sd]?|proven|establish(?:es|ed)?|demonstrate[sd]?)\b'
+    for match in re.finditer(predicates, text, re.I):
+        prefix = text[max(0, match.start() - 60):match.start()].rstrip()
+        if match.group() in {'证明', '证实'}:
+            denial = re.search(
+                r'(?:尚未|未|没有|无法|不能|不足以|未能|不能够|未曾)'
+                r'(?:得到|获得|获|被|经)?(?:独立)?(?:实验|物理|直接|充分)?$', prefix)
+            if denial and not re.search(r'(?:并非|不是|不能|无法|没有|不|非|未|未必|并不|不可能)$',
+                                        prefix[:denial.start()].rstrip()):
+                continue
+        else:
+            denial = re.search(r"\b(?:not|never|cannot|can’t|can't|doesn’t|doesn't|didn’t|didn't)"
+                               r"(?:\s+yet)?(?:\s+been)?(?:\s+independently)?$", prefix, re.I)
+            if denial and not re.search(r"\b(?:not|never|cannot|can't|can’t)$",
+                                        prefix[:denial.start()].rstrip(), re.I):
+                continue
+        return True
+    return False
 
 
 def _scientific_claim_clauses(text):
@@ -1114,7 +1156,7 @@ def render_validated_draft(packet, draft):
                 for binding in excerpt_bindings:allowed|=_numbers(binding['excerpt'])
                 rendered,bound=_bind_measurements(packet,block)
                 if (packet.get('independent_review_required') is False
-                        and re.search(r'\b(?:prove[sd]?|establish(?:es|ed)?|demonstrat(?:es|ed))\b|证明|证实',text,re.I)
+                        and _asserts_proof(text)
                         and not bound and not any(text.strip()==b.get('excerpt','').strip() for b in excerpt_bindings)):
                     raise ValueError('a claim of proof requires a source-bound measurement or an exact source excerpt; describe an unsupported interpretation as unverified')
                 if (packet.get('independent_review_required') is False and claim in {'result','measured','derived'}
