@@ -176,6 +176,14 @@ class ToolRegistry:
         if not isinstance(params, dict):
             return ['tool arguments must be a JSON object']
         issues: List[str] = []
+        if name == 'run_analysis_sandbox' and isinstance(params.get('declared_outputs'), list):
+            from .plot_sandbox import validate_output_schema
+            for index, item in enumerate(params['declared_outputs']):
+                if isinstance(item, dict):
+                    try:
+                        validate_output_schema(item)
+                    except (TypeError, ValueError, RecursionError) as error:
+                        issues.append(f'declared_outputs.{index}.json_schema: {error}')
         if name in membrane.ADAPTERS:
             issues.extend(membrane.argument_issues(name, params))
         if name == 'build_guest_forcefield':
@@ -5047,14 +5055,14 @@ _SCHEMAS['run_analysis_sandbox']={
         'guidance_files':{'type':'array','maxItems':8,'uniqueItems':True,'items':{'type':'string'}},
         'declared_outputs':{'type':'array','minItems':1,'items':{'type':'object','additionalProperties':False,
             'properties':{'name':{'type':'string'},'format':{'enum':['csv','json','txt','file']},
-                'json_schema':{'type':'object'},'required_columns':{'type':'array','items':{'type':'string'}},
+                'json_schema':{'type':'object','description':'Optional bounded local Draft 7 structure. No references or regular expressions. uniqueItems needs a scalar array with maxItems <= 4096.'},'required_columns':{'type':'array','items':{'type':'string'}},
                 'min_rows':{'type':'integer','minimum':0,'maximum':50000}},'required':['name','format']}}},
         'required':['script','input_files','output_dir','declared_outputs']}}
 
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['input_files']['items']['properties']['format']['enum'].append('png')
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['input_files'].pop('maxItems',None)
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['network_access']={'type':'boolean',
-    'description':'Task-scoped network and shell access is enabled automatically for an active workflow when an operator proxy is configured; set false to opt out or true to require it. Python pip installs into /work/dependencies by default; /work persists across attempts for this task. Inputs remain read-only. Network may be unavailable; inspect stderr and choose a working approach.'}
+    'description':'Use false for local CSV/JSON exports. Simple local data exports compile offline by default. Task-scoped network and shell access is enabled automatically for an active workflow when an operator proxy is configured; set false to opt out or true to require it. Python pip installs into /work/dependencies by default; /work persists across attempts for this task. Inputs remain read-only. Network may be unavailable; inspect stderr and choose a working approach.'}
 _SCHEMAS['run_analysis_sandbox']['description'] += ' With task network enabled, use shell commands and install dependencies in your own /work. Host environment variables are not forwarded.'
 _SCHEMAS['run_analysis_sandbox']['description'] += ' Existing owned PNG images can be read as /inputs/<input_id>.png and inserted into a directly authored PDF; declare it with format file and write it to /output/<name>.pdf. Generic file output accepts any format; the server preserves ownership and bytes, not academic style.'
 

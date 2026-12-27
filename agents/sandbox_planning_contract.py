@@ -16,6 +16,31 @@ def current_sandbox_contract(registry,goal,agent_name):
     return '\n[CURRENT SANDBOX DATA CONTRACT]\n'+json.dumps(value,ensure_ascii=False,separators=(',',':'))+'\n'
 
 
+def local_data_export(arguments):
+    """Pick a smaller runtime for pure tabular transforms, never grant access."""
+    outputs = arguments.get('declared_outputs')
+    if (not isinstance(outputs, list) or not outputs or not arguments.get('input_files')
+            or not all(isinstance(o, dict) and o.get('format') in ('csv', 'json') for o in outputs)):
+        return False
+    script = arguments.get('script')
+    if not isinstance(script, str) or len(script) > 65536:
+        return False
+    try:
+        tree = ast.parse(script)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    modules = set()
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Import):
+            modules.update(alias.name for alias in item.names)
+        elif isinstance(item, ast.ImportFrom):
+            modules.add(item.module)
+        elif isinstance(item, ast.Name) and item.id in {'exec', 'eval', '__import__', 'compile'}:
+            return False
+    return bool(modules & {'csv', 'json'}) and modules <= {
+        'csv', 'json', 'math', 'pathlib', 'statistics', 'decimal', 'collections', 'itertools', 'operator'}
+
+
 def obvious_sandbox_path_issues(script):
     """Catch only statically obvious file operations; sandbox remains authoritative."""
     if not isinstance(script,str):return []

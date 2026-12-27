@@ -113,9 +113,17 @@ def _write(fd,name,raw):
 def _validate_data_schema(schema,depth=0):
     """Accept only bounded local structural schemas, without refs or regexes."""
     allowed={'type','properties','required','items','additionalProperties','minimum','maximum',
-             'minItems','maxItems','minLength','maxLength','enum','description'}
+             'minItems','maxItems','minLength','maxLength','enum','description','uniqueItems'}
     if depth>8 or not isinstance(schema,dict) or set(schema)-allowed:
         raise ValueError('bounded local data schema required')
+    if schema.get('uniqueItems') is True:
+        # Draft7 can fall back to quadratic comparisons on nested values. Keep
+        # this optimization for explicitly bounded scalar sequences only.
+        items = schema.get('items')
+        if (schema.get('type') != 'array' or type(schema.get('maxItems')) is not int
+                or not 0 <= schema['maxItems'] <= 4096 or not isinstance(items, dict)
+                or items.get('type') not in ('string', 'integer', 'number', 'boolean')):
+            raise ValueError('uniqueItems needs a scalar array with maxItems <= 4096')
     properties=schema.get('properties',{})
     if not isinstance(properties,dict) or len(properties)>128:raise ValueError('schema property bound exceeded')
     for key,value in properties.items():
@@ -128,7 +136,22 @@ def _validate_data_schema(schema,depth=0):
     enum=schema.get('enum')
     if enum is not None and (not isinstance(enum,list) or len(enum)>128):raise ValueError('schema enum bound exceeded')
     from jsonschema import Draft7Validator
-    Draft7Validator.check_schema(schema)
+    if not depth:
+        from jsonschema.exceptions import SchemaError
+        try:
+            Draft7Validator.check_schema(schema)
+        except SchemaError as exc:
+            raise ValueError('invalid local JSON schema at /' + '/'.join(map(str, exc.path))) from exc
+
+
+def validate_output_schema(item):
+    schema = item.get('json_schema')
+    if schema is None:
+        return
+    encoded = json.dumps(schema, allow_nan=False) if isinstance(schema, dict) else ''
+    if item.get('format') != 'json' or not isinstance(schema, dict) or len(encoded) > 16384 or '$ref' in encoded:
+        raise ValueError('bounded reference-free JSON schema required')
+    _validate_data_schema(schema)
 
 
 def _link_commit_data_outputs(fd,temporary,checked):
@@ -212,7 +235,6 @@ def _publish_data_outputs(fd,out,observed,declared,audits):
             elif spec['format']=='txt':
                 if '\x00' in raw.decode('utf-8-sig'):raise ValueError('invalid text output bytes')
             if spec.get('json_schema') is not None:
-                value=json.loads(raw.decode('utf-8-sig'))
                 error=next(Draft7Validator(spec['json_schema']).iter_errors(value),None)
                 if error is not None:
                     pointer='/'+'/'.join(str(x).replace('~','~0').replace('/','~1') for x in error.absolute_path)
@@ -281,11 +303,7 @@ def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeo
             if (not isinstance(name,str) or not name or name in {'.','..','.publication.json','.publication-pending'} or '/' in name or '\x00' in name
                     or kind not in {'json','csv','txt','file'} or (kind!='file' and not name.lower().endswith('.'+kind))
                     or set(item)-{'name','format','json_schema','required_columns','min_rows'}):raise ValueError('invalid declared data output')
-            schema=item.get('json_schema')
-            if schema is not None:
-                encoded=json.dumps(schema,allow_nan=False) if isinstance(schema,dict) else ''
-                if kind!='json' or not isinstance(schema,dict) or len(encoded)>16384 or '$ref' in encoded:raise ValueError('bounded reference-free JSON schema required')
-                _validate_data_schema(schema)
+            validate_output_schema(item)
             columns=item.get('required_columns')
             if columns is not None and (kind!='csv' or not isinstance(columns,list) or not columns or len(columns)>128 or any(not isinstance(c,str) or not c for c in columns) or len(set(columns))!=len(columns)):raise ValueError('invalid required CSV columns')
             minimum=item.get('min_rows')

@@ -850,6 +850,15 @@ def compile_workflow_changes(changes, registry, project_root, conversation_root,
             continue
         node, applied = materialize_safe_defaults(
             change["node"], registry, change["step_id"])
+        # Do not reinterpret committed online/automatic nodes or explicit network requests.
+        if node.get('tool') == 'run_analysis_sandbox' and 'network_access' not in node['arguments']:
+            from .sandbox_planning_contract import local_data_export
+            prior = next((s for s in existing_steps if s.get('step_id') == change['step_id']), None)
+            if ((prior is None or prior.get('arguments', {}).get('network_access') is False)
+                    and local_data_export(node['arguments'])):
+                node['arguments']['network_access'] = False
+                applied.append(dict(step_id=change['step_id'], tool=node['tool'], parameter='network_access',
+                                    value=False, source='local_data_export'))
         change["node"] = node
         defaults_applied.extend(applied)
         scalar={k for k,v in (node.get('input_bindings') or {}).items() if isinstance(v,dict) and 'json_pointer' in v}
