@@ -5582,6 +5582,17 @@ class ParallelWorkflow:
                 reconciled_result = False
                 for step_id, node in state.get('nodes', {}).items():
                     tool = node.get('contract', {}).get('tool')
+                    if (tool == 'generate_result_figures' and node.get('status') == 'uncertain'
+                            and step_id not in blocked_nodes and not state.get('user_paused')
+                            and state.get('goal_contract') == self.main.goal_contract.to_dict()):
+                        from .figure_orphan_recovery import recover_empty_figure
+                        proof = recover_empty_figure(self, step_id, node, control_valid)
+                        if proof:
+                            reconciled_result = True
+                            self._step_metadata(step_id, status='pending', done=False, validation={
+                                'figure_orphan_recovery': proof, 'runtime_token': None,
+                                'resource_leases': [], 'lease_released': True})
+                        continue
                     report = tool == 'generate_scientific_report' and node.get('status') == 'uncertain'
                     returned = tool in READ_ONLY and node.get('tool_returned') is True and node.get('status') in {'pending', 'running', 'uncertain', 'validation_failed'}
                     if step_id in self.futures or not node.get('token') or not (report or returned) or node.get('job_ids'):
