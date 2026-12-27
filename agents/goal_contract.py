@@ -63,6 +63,33 @@ _COMPUTE_WORDS = (
 )
 
 
+# A request for separate pure-component jobs can explicitly rule out a
+# mixture. Exclude that clause only from global stop detection. Keep the
+# original text for the model, and retain a typed restriction at dispatch.
+_SCOPE_DELIMITER = re.compile(r"([。；;，,!?！？\n]|\.(?=\s|$))")
+_MIXTURE_EXCLUSION = re.compile(
+    r"\b(?:do\s+not|don['’]t|never|must\s+not)\s+"
+    r"(?:simulate|calculate|compute|run)\s+(?:(?:a|the|any)\s+)?"
+    r"(?:gas[- ]+)?mixtures?(?:\s+(?:simulation|calculation|run)s?)?"
+    r"|(?:不要|禁止|无需|不用|不得)\s*(?:模拟|计算|运行)\s*(?:混合气体?|混合物|混合组分)(?:的?(?:吸附|模拟|计算))?",
+    re.I,
+)
+_PURE_TASK = re.compile(
+    r"^(?:please\s+)?(?:(?:directly|immediately)\s+)?(?:compute|calculate|simulate|run)\b"
+    r"[^;!?\n]*?\b(?:pure[- ](?:component|gas)|single[- ]component|pure\s+[A-Z][a-z]?\d+)\b"
+    r"|^(?:请|帮我|请帮我)?(?:直接|立即)?(?:分别|单独)?(?:计算|模拟|运行)[^。；！？\n]*?(?:纯组分|纯气体?|单组分)",
+    re.I,
+)
+
+
+def _separate_components(text: str) -> bool:
+    if not text or not _MIXTURE_EXCLUSION.search(text):
+        return False
+    clauses = [part.strip() for part in _SCOPE_DELIMITER.split(text)]
+    return (any(_MIXTURE_EXCLUSION.fullmatch(c) for c in clauses)
+            and any(_PURE_TASK.search(c) and not _CONDITIONAL.search(c) for c in clauses))
+
+
 def _execution_scope_text(text: str) -> str:
     """Remove negated scope markers before interpreting execution limits.
 
@@ -71,6 +98,9 @@ def _execution_scope_text(text: str) -> str:
     remain intact and continue to take precedence over execution requests.
     """
     value = str(text or '')
+    if _separate_components(value):
+        parts = _SCOPE_DELIMITER.split(value)
+        value = ''.join(' ' if _MIXTURE_EXCLUSION.fullmatch(c.strip()) else c for c in parts)
     value = re.sub(
         r'(?:(?:并)?不是|并非|不只是|不仅(?:仅)?是?|不要|别)\s*'
         r'(?:只调查|仅调查|只读|只查|仅查)|'
@@ -117,6 +147,8 @@ def scientific_constraints(text: str) -> Dict[str, Any]:
     from pathlib import Path
     import json
     out = {}
+    if _separate_components(text):
+        out['pure_components_only'] = True
     catalog = Path(__file__).resolve().parents[1] / 'forcefields/towhee/catalog.json'
     names = set()
     if catalog.exists():
@@ -446,7 +478,7 @@ def extract_cycle_constraints(text: str, method_hint: str = '') -> Dict[str, int
     context = method_hint in {'GCMC', 'HENRY', 'MC'}
     selected = None
     number = r'([+-]?(?:\d{1,3}(?:,\d{3})+|\d+))'
-    for clause in re.split(r'[，。；;\n]|,(?!\d)|(?<!\d),|\bbut\b', raw, flags=re.I):
+    for clause in re.split(r'[，。；;\n]|\.(?=\s|$)|,(?!\d)|(?<!\d),|\bbut\b', raw, flags=re.I):
         method = extract_method(clause)
         explicit_mc = bool(re.search(r'(?<![a-zA-Z0-9_])(?:gcmc|mc|henry|widom|monte[ -]?carlo)(?![a-zA-Z0-9_])|蒙特卡洛|亨利', clause, re.I))
         if explicit_mc or method in {'GCMC', 'HENRY'}:
@@ -456,8 +488,14 @@ def extract_cycle_constraints(text: str, method_hint: str = '') -> Dict[str, int
         if (not context or re.search(r'不要|不用|并非|不是|\b(?:not|never)\b|don[\'’]t', clause, re.I)
                 or re.search(r'什么意思|是什么|够不够|是否足够|\bhow many\b|\bwhat\b.{0,24}\bcycles?\b', clause, re.I)):
             continue
+        # A separately specified equilibration length is not a production budget.
+        if re.search(r'\b(?:equilibration|initialization|burn[- ]?in)\b', clause, re.I):
+            production = re.search(r'(?<![a-zA-Z0-9_.+-])' + number + r'\s+production\s+cycles?\b', clause, re.I)
+            if production:
+                selected = int(production.group(1).replace(',', ''))
+            continue
         suffix = re.search(r'(?<![a-zA-Z0-9_.+-])' + number +
-            r'\s*(?:cycles?(?![a-zA-Z_])|(?:个)?(?:MC)?循环)', clause, re.I)
+            r'\s*(?:production\s+)?(?:cycles?(?![a-zA-Z_])|(?:个)?(?:MC)?循环)', clause, re.I)
         prefix = re.search(r'(?<![a-zA-Z_])(?:cycles?(?![a-zA-Z_])|循环次数|MC循环数)'
             r'\s*(?:[:=：]|设为|设置为|设成|改为|改成|调整为|调整到|降到|为|用|使用)?\s*' + number + r'(?![a-zA-Z0-9_.+-])', clause, re.I)
         match = suffix or prefix
@@ -514,7 +552,7 @@ class GoalContract:
             k in low for k in ("完整流程", "工作流", "依次", "然后", "多步骤", "pipeline")
         ))
         direct = explicitly_authorizes_execution(text)
-        requires_approval = requires_approval or _deferred_action_request(text)
+        requires_approval = requires_approval or _deferred_action_request(text) or _separate_components(text)
         return cls(
             original_goal=text,
             active_goal=text,
@@ -572,8 +610,11 @@ class GoalContract:
             self.execution_mode = 'read_only' if is_readonly_request(text) else 'prepare_only'
             self.execution_authorized = False
             self.requires_plan_approval = False
-        elif deferred_action:
+        elif deferred_action or (new_parameters.get("pure_components_only") and not is_direct):
             changed = self.execution_authorized or not self.requires_plan_approval
+            if new_parameters.get("pure_components_only") and self.execution_mode != 'workflow':
+                self.execution_mode = 'workflow'
+                changed = True
             self.execution_authorized=False
             self.requires_plan_approval=True
         elif is_approval or is_direct:
@@ -738,6 +779,18 @@ class GoalContract:
 
         science_tool = delegated_node.get('tool') if is_handoff else name
         science_args = delegated_node.get('arguments', {}) if is_handoff else params
+        if self.parameters.get('pure_components_only'):
+            # Both native GCMC routes simulate gases independently. Never
+            # represent a mixture as one gas or accept an opaque submission.
+            if science_tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
+                species = ([science_args.get('gas')] if science_tool == 'run_gcmc_isotherm'
+                           else science_args.get('gases'))
+                if (not isinstance(species, list) or not species or any(
+                        not isinstance(gas, str) or gas.strip().casefold() not in _GAS_ALIASES
+                        for gas in species)):
+                    return self._block(name, '纯组分任务要求逐一指定单一气体', params)
+            elif science_tool in {'submit_job', 'run_bash'}:
+                return self._block(name, '无法核实原始命令是否仅计算纯组分', params)
         protected_cycles = self.parameters.get('cycles')
         if protected_cycles is not None and _TOOL_METHOD.get(science_tool) in {'GCMC', 'HENRY'}:
             if (isinstance(protected_cycles, bool) or not isinstance(protected_cycles, int)
