@@ -492,6 +492,9 @@ class ConversationState:
     # optionally carrying a redirect message (interrupt_message).
     interrupt_requested: bool = False
     interrupt_message: str = ""  # optional Claude-Code-style redirect attached to the interrupt
+    queued_redirect: str = ""
+    queued_redirect_uid: Optional[str] = None
+    queued_redirect_client_id: Optional[str] = None
 
     # Memory
     messages_history: list = field(default_factory=list)
@@ -587,6 +590,9 @@ def _conv_to_dict(conv: ConversationState) -> dict:
         "is_processing": conv.is_processing,
         "interrupt_requested": bool(getattr(conv, "interrupt_requested", False)),
         "interrupt_message": str(getattr(conv, "interrupt_message", "")),
+        "queued_redirect": getattr(conv, "queued_redirect", ""),
+        "queued_redirect_uid": getattr(conv, "queued_redirect_uid", None),
+        "queued_redirect_client_id": getattr(conv, "queued_redirect_client_id", None),
         "session_state": session_state,
     }
 
@@ -607,6 +613,15 @@ def _conv_from_dict(d: dict) -> ConversationState:
     conv.is_processing = bool(d.get("is_processing", False))
     conv.interrupt_requested = bool(d.get("interrupt_requested", False))
     conv.interrupt_message = str(d.get("interrupt_message", ""))
+    redirect = d.get("queued_redirect")
+    if (isinstance(redirect, str) and redirect.strip() and not conv.interrupt_requested
+            and not conv.interrupt_message and isinstance(conv.current_uid, str) and conv.current_uid
+            and conv.current_uid == d.get("queued_redirect_uid")
+            and not any(m.get("role") == "user" and m.get("turn_uid") == conv.current_uid
+                        for m in conv.messages_history)):
+        conv.queued_redirect = redirect
+        conv.queued_redirect_uid = conv.current_uid
+        conv.queued_redirect_client_id = d.get("queued_redirect_client_id")
     conv.session_state = dict(d.get("session_state", {}) or {})
     return conv
 

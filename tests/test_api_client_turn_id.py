@@ -58,7 +58,8 @@ def test_redirect_preserves_correlation_through_the_actual_queue(monkeypatch):
     import threading
     conv=fixture_conv();conv.is_processing=True;conv.interrupt_requested=True
     user=SimpleNamespace(get_conversation=lambda _:conv)
-    monkeypatch.setattr(api,'session_manager',SimpleNamespace(get_user=lambda _:user))
+    monkeypatch.setattr(api,'session_manager',SimpleNamespace(get_user=lambda _:user,
+        persist_conversations=lambda *a, **kw: None))
     monkeypatch.setattr(api,'_get_conv',lambda *a:conv)
     monkeypatch.setattr(api,'_get_conv_lock',lambda *a:threading.Lock())
     calls=[]

@@ -1236,6 +1236,53 @@ async def conversation_events(request: Request, conv_id: str, username: str = De
     })
 
 
+def _clear_redirect(conv):
+    conv.queued_redirect = ""
+    conv.queued_redirect_uid = None
+    conv.queued_redirect_client_id = None
+
+
+async def _reserve_redirect(conv, username, query, uid, client_turn_id=None):
+    """Persist a replacement turn before acknowledging it, even between DAG nodes."""
+    conv.current_uid = uid
+    conv.queued_redirect = query
+    conv.queued_redirect_uid = uid
+    conv.queued_redirect_client_id = client_turn_id
+    conv.interrupt_requested = False
+    conv.interrupt_message = ""
+    conv.is_processing = True
+    conv.current_status = "已收到新要求，正在衔接当前任务"
+    _workflow_events.publish(username, conv.conv_id)
+    try:
+        await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id)
+    except Exception as error:
+        if conv.current_uid == uid:
+            _clear_redirect(conv)
+            conv.interrupt_requested = True
+            conv.is_processing = False
+            conv.current_status = "新指令保存失败，任务已暂停"
+            _workflow_events.publish(username, conv.conv_id)
+        raise HTTPException(503, "无法保存新指令，任务已暂停") from error
+    if conv.current_uid != uid or conv.queued_redirect_uid != uid or conv.interrupt_requested:
+        raise HTTPException(409, "已有更新的用户指令")
+    _schedule_lifecycle(_run_after_current_turn(username, conv.conv_id, query, uid,
+        **({"client_turn_id": client_turn_id} if client_turn_id is not None else {})))
+
+
+def _restore_redirect(conv, username):
+    """Replay only a reserved, never archived user turn in its original conversation."""
+    uid = getattr(conv, "queued_redirect_uid", None)
+    query = getattr(conv, "queued_redirect", "")
+    if (not uid or uid != conv.current_uid or not query or conv.username != username
+            or conv.interrupt_requested or conv.interrupt_message
+            or any(m.get('role') == 'user' and m.get('turn_uid') == uid for m in conv.messages_history)):
+        return
+    conv.is_processing = True
+    conv.current_status = "正在恢复已排队的新要求"
+    _schedule_lifecycle(_run_after_current_turn(username, conv.conv_id, query, uid,
+        client_turn_id=conv.queued_redirect_client_id))
+
+
 @app.post("/api/query", response_model=QueryResponse)
 async def process_query(request: QueryRequest, username: str = Depends(_get_user)):
     conv = _get_conv(username, request.conv_id)
@@ -1249,14 +1296,8 @@ async def process_query(request: QueryRequest, username: str = Depends(_get_user
         # 后自动执行；若当前轮只是卡在长工具调用（run_bash 等），排队会在
         # 其超时返回后立即跑，而不是把用户锁死。
         if getattr(conv, "interrupt_requested", False):
-            conv.interrupt_requested = False
-            conv.interrupt_message = ""
             advance_user_control(conv)
-            conv.current_uid = new_uid  # 新消息接管本轮所有权
-            conv.queued_redirect = request.query  # 前端可显示"已排队"
-            conv.current_status = "⛔ 已中断；收到新消息，当前轮停止后立即继续"
-            asyncio.create_task(_run_after_current_turn(username, conv.conv_id, request.query, new_uid,
-                **({"client_turn_id": request.client_turn_id} if request.client_turn_id is not None else {})))
+            await _reserve_redirect(conv, username, request.query, new_uid, request.client_turn_id)
             return QueryResponse(
                 answer="⛔ 已中断当前轮，收到你的新消息；当前工具调用结束后立即继续执行（无需再发消息）。",
                 reasoning=f"已收到新需求（中断重定向）: {request.query}\n\n当前轮停止后立即执行...",
@@ -1276,6 +1317,7 @@ async def process_query(request: QueryRequest, username: str = Depends(_get_user
         conv.interrupt_requested = False
         conv.interrupt_message = ""
     advance_user_control(conv)
+    _clear_redirect(conv)
     conv.current_uid = new_uid
     conv.is_processing = True  # reserve before create_task yields to another request
     _workflow_events.publish(username, conv.conv_id)
@@ -1301,10 +1343,10 @@ async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: 
     lock = _get_conv_lock(username, conv_id)
     polls = 0
     while conv is not None and conv.current_uid == uid:
-        if conv.interrupt_requested:
+        if conv.interrupt_requested or (hasattr(conv, 'queued_redirect_uid') and conv.queued_redirect_uid != uid):
             # A newer pause wins while this redirect still owns the reservation.
             conv.is_processing = False
-            conv.queued_redirect = ""
+            _clear_redirect(conv)
             _workflow_events.publish(username, conv_id)
             return
         if lock.acquire(blocking=False):
@@ -1319,7 +1361,10 @@ async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: 
         return
     # Old thread exited — run the redirect as a normal turn (is_processing is
     # already held True by the queue path; run_agent_background keeps it True).
-    conv.queued_redirect = ""
+    if (user.get_conversation(conv_id) is not conv or conv.queued_redirect != query
+            or getattr(conv, 'queued_redirect_uid', uid) != uid):
+        return
+    _clear_redirect(conv)
     await run_agent_background(username, query, conv_id,
         **({"client_turn_id": client_turn_id} if client_turn_id is not None else {}))
 
@@ -1346,17 +1391,22 @@ async def interrupt_conversation(conv_id: str, request: Request, username: str =
         raise HTTPException(status_code=404, detail="会话不存在")
     from agents.workflow_user_control import advance_user_control
     advance_user_control(conv)
+    request_epoch = conv._workflow_user_control_epoch
     conv.interrupt_requested = True
+    _clear_redirect(conv)
     conv.interrupt_message = ""  # default: plain freeze
     _redirect = ""
     # Accept optional redirect requirement: {"message": "...新需求..."}
     try:
         _body = await request.json()
         if isinstance(_body, dict) and _body.get("message"):
-            conv.interrupt_message = str(_body["message"])[:2000]
-            _redirect = conv.interrupt_message
+            _redirect = str(_body["message"])[:2000].strip()
     except Exception:
         pass
+    if conv._workflow_user_control_epoch != request_epoch:
+        raise HTTPException(409, "已有更新的用户指令")
+    conv.interrupt_message = _redirect
+    _workflow_events.publish(username, conv_id)
     # If the user typed a redirect into the interrupt prompt, do NOT leave the
     # conversation frozen waiting for a second message (anti-human). Freeze the
     # current turn, then automatically resume with the redirect once the frozen
@@ -1379,13 +1429,10 @@ async def interrupt_conversation(conv_id: str, request: Request, username: str =
                 'user_paused',{'redirect':_redirect,'user_requested_freeze':True})
     except ValueError as error:
         raise HTTPException(status_code=409,detail=str(error)) from error
-    if _redirect and conv.is_processing:
-        conv.current_status = "⛔ 用户中断：冻结本轮，稍后自动用你的需求继续"
-        try:
-            (await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id))
-        except Exception:
-            pass
-        asyncio.create_task(_resume_after_freeze(username, conv_id, _redirect))
+    if not current_control():
+        raise HTTPException(409, "已有更新的用户指令")
+    if _redirect:
+        await _reserve_redirect(conv, username, _redirect, uuid.uuid4().hex)
         return {
             "ok": True,
             "interrupt_requested": True,
@@ -1734,7 +1781,9 @@ async def _attach_workflow_reply_status(conv, turn_uid, text):
 
 async def run_agent_background(username: str, query: str, conv_id: str, lifecycle_event=None, *, client_turn_id=None):
     user = session_manager.get_user(username)
-    conv = user.get_conversation(conv_id) or user.get_current_conversation()
+    conv = user.get_conversation(conv_id)
+    if conv is None:
+        return
     _ensure_session(conv)
 
     conv.is_processing = True
@@ -1977,38 +2026,6 @@ async def _finish_api_turn(conv, turn_uid, username):
             except Exception:
                 pass
             _workflow_events.publish(username, conv.conv_id)
-
-
-async def _resume_after_freeze(username: str, conv_id: str, redirect: str):
-    """Interrupt + redirect (Claude-Code Esc+typing): after the currently-frozen
-    turn has actually stopped, automatically resume the conversation with the
-    redirect as the new delegation.
-
-    The user typed ONE message into the interrupt prompt expecting the agent to
-    "continue thinking" — the old design stored the redirect but then required a
-    SECOND user message to un-freeze, which felt anti-human. Here we wait for the
-    frozen turn to release (is_processing → False), then run the redirect
-    immediately; context is preserved so the agent resumes where it stopped.
-    """
-    user = session_manager.get_user(username)
-    conv = user.get_conversation(conv_id) if user else None
-    if conv is None:
-        return
-    # Wait for the frozen turn to stop (it holds the per-conv lock and sets
-    # is_processing=False when it returns). Poll up to ~30s.
-    for _ in range(60):
-        if not conv.is_processing:
-            break
-        await asyncio.sleep(0.5)
-    if conv.is_processing:
-        print(f"  [interrupt] resume aborted: conv {conv_id} still busy after 30s", flush=True)
-        return
-    # Deliver the redirect now — clear the stored flag so reply() doesn't
-    # double-merge it, and clear any leftover freeze intent.
-    conv.interrupt_message = ""
-    conv.interrupt_requested = False
-    print(f"  [interrupt] auto-resuming conv {conv_id} with redirect: {redirect[:60]}", flush=True)
-    await run_agent_background(username, redirect, conv_id)
 
 
 async def _perform_backend_restart():
@@ -3837,6 +3854,7 @@ async def _startup_watch():
     for username in load_users():
         user = session_manager.get_user(username)
         for conv in user.conversations.values():
+            _restore_redirect(conv, username)
             if conv.conversation_active:
                 _ensure_session(conv)
                 if conv.session:
