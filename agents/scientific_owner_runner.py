@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 from .owner_review_diagnostics import ReviewFailure
 
@@ -15,6 +16,31 @@ def _bound_inspections(requested, inspected, binding):
     if any(not isinstance(item, str) or item not in inspected | ancillary for item in requested):
         return []
     return list(dict.fromkeys(item for item in requested if item in inspected))
+
+
+def _allowed_read(params, paths):
+    return (isinstance(params.get("path"), str) and params["path"] in paths
+            and params.keys() <= {"path", "offset", "limit", "max_chars"}
+            and all(type(value) is int and value >= 0 for key, value in params.items() if key != "path"))
+
+
+def _read_window(data, params):
+    """Page already authenticated bytes. Hash the source, describe the visible subset."""
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.splitlines()
+    total = len(lines)
+    offset = params.get("offset", 0)
+    limit = params.get("limit", 0)
+    if offset > total:
+        return {"error": f"offset {offset} > total lines {total}"}
+    snippet = "\n".join(lines[offset:offset + limit]) if limit else text
+    max_chars = params.get("max_chars", 20000)
+    truncated = len(snippet) > max_chars
+    content = snippet[:max_chars]
+    return dict(ok=True, read_only=True, path=params["path"], total_lines=total,
+                offset=offset, limit=limit or total, chars=len(content), truncated=truncated,
+                partial=truncated or bool(limit and (offset or limit < total)),
+                sha256=hashlib.sha256(data).hexdigest(), sha256_scope="source_file", content=content)
 
 
 def run_owner_review(actor, event, *, control_valid):
@@ -66,6 +92,7 @@ def run_owner_review(actor, event, *, control_valid):
     role.instructions = restriction + (
         " Evaluate method, inputs, units and scope. A negative screening outcome can be valid. "
         "Keep predictions, historical measurements and physical validation distinct. "
+        "A read_file source hash covers the original bytes. A partial window only shows an excerpt. "
         "Any unresolved scientific caveat must remain visible in the conclusion.")
     previous=actor.current_agent
     actor.current_agent=role
@@ -93,7 +120,7 @@ def run_owner_review(actor, event, *, control_valid):
         used += 1
         dossier = copy.deepcopy(event["payload"].get("validation_dossier") or {})
         if dossier.get("method_facts") == raw.get("method_facts"):
-            dossier.pop("method_facts")
+            dossier.pop("method_facts", None)
         review = dict(inspection_call_id=inspection_id, inspection=raw, validation_dossier=dossier)
         actor.messages.append({"role": "user", "content": "[NATIVE SCIENTIFIC OWNER REVIEW]\n" +
                                json.dumps(review, ensure_ascii=False, default=str)})
@@ -129,11 +156,12 @@ def run_owner_review(actor, event, *, control_valid):
                                 and hashlib.sha256(json.dumps(raw['contract'],sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()==binding['contract_sha256'])
                             if not isinstance(raw,dict) or (raw.get('status')=='inspected' and not eligible):
                                 raw={'blocked':True,'executed':False,'reason':'native inspection identity does not match this review binding'}
-                    elif call.name=='read_file' and set(params)=={'path'} and isinstance(params.get('path'),str) and params['path']in paths:
+                    elif call.name == 'read_file' and _allowed_read(params, paths):
                         fd=_owned_fd(scope,Path(params['path']))
                         try:
                             before=os.fstat(fd)
-                            if not 0<before.st_size<=min(2*1024*1024,remaining):raise ReviewFailure('evidence_invalid')
+                            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= min(2*1024*1024, remaining):
+                                raise ReviewFailure('evidence_invalid')
                             chunks=[];count=0
                             while count<=before.st_size:
                                 chunk=os.read(fd,min(65536,before.st_size+1-count))
@@ -148,7 +176,7 @@ def run_owner_review(actor, event, *, control_valid):
                         if len(data)!=before.st_size or identity(before)!=identity(after) or identity(after)!=identity(visible):
                             raise ReviewFailure('sources_changed')
                         remaining-=len(data)
-                        raw={'ok':True,'read_only':True,'path':params['path'],'sha256':hashlib.sha256(data).hexdigest(),'content':data.decode('utf-8',errors='replace')}
+                        raw = _read_window(data, params)
                         guard()
                     elif call.name=='finish_workflow_node' and set(params)=={'step_id','evidence_call_ids','conclusion'}:
                         ids=params.get('evidence_call_ids');conclusion=params.get('conclusion')

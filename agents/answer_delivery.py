@@ -127,6 +127,60 @@ def limited_answer(event,reason):
     return '\n'.join(lines)
 
 
+def _delivered_sandbox(event, runtime, delivery, binding, node):
+    """Match the exact local producer. The API rehashes every source before acknowledgement."""
+    from .parallel_workflow import WorkflowStore
+
+    payload = event["payload"]
+    step = binding["step_id"]
+    token = binding["token"]
+    owner = {key: runtime[key] for key in ("username", "conv_id")}
+    workflow = WorkflowStore.identity(**owner)
+    if (delivery["phase"] != "published" or delivery["review_status"] != "verified"
+            or not delivery.get("publication_id") or delivery["publication_id"] != delivery["draft_id"]
+            or delivery.get("source_gaps") or not delivery.get("review_receipt_sha256")
+            or not token or token != node["token"] or payload["correlation_token"] != token
+            or payload["runtime_id"] != workflow or payload["runtime_completed"] is not True
+            or event["event_id"] != f"runtime:{workflow}:{token}:succeeded"
+            or payload["plan_version"] != runtime["plan_version"]
+            or runtime["goal_contract"]["approved_plan_version"] != runtime["plan_version"]
+            or digest(runtime["goal_contract"]) != delivery["goal_sha256"]
+            or payload["origin_goal_version"] != node["origin_goal_version"]
+            or node["status"] != "succeeded" or node["phase"] != "finish"
+            or node["tool_returned"] is not True or node.get("recovery_key")
+            or any(item.get("attempt_id") or item.get("job_ids") for item in (node, binding, payload))
+            or payload.get("error") or runtime.get("user_paused")):
+        return False
+
+    ref = node["result_ref"]
+    call = node["evidence_call"]
+    result = node["result"]
+    if (payload["result_ref"] != ref or payload["evidence_call"] != call
+            or call["call_id"] != ref["call_id"] or call["evidence_path"] != ref["evidence_path"]
+            or call["failed"] is not False or call["tool"] != "run_analysis_sandbox"
+            or call["params"] != (node.get("effective_arguments") or node["contract"]["arguments"])
+            or result["producer"] != {"step_id": step, "runtime_token": token}
+            or result["owner"] != owner or result["ok"] is not True
+            or result["scientific_acceptance"] is not False or result["sandbox"]["os_isolated"] is not True
+            or result["exit_code"] != 0 or result["status"] != "data_ready_needs_review"
+            or not result["inputs"] or not result["artifacts"]):
+        return False
+
+    # Reconstruct only the producer's native serialization. Different or legacy
+    # encodings fall back to ordinary delivery rather than guessing equivalence.
+    raw = json.dumps(result, ensure_ascii=False, default=str)
+    if hashlib.sha256(raw.encode()).hexdigest() != call["result_sha256"]:
+        return False
+    producer = {key: call[key] for key in ("call_id", "time", "agent", "tool", "params", "result_preview")}
+    producer.update(result=raw, result_sha256=call["result_sha256"], failed=False)
+    checksum = hashlib.sha256(json.dumps(producer, ensure_ascii=False, default=str).encode()).hexdigest()
+    script = Path(result["correction_attempt_output_dir"]) / "script.py"
+    required = {(ref["evidence_path"], checksum), (str(script), result["script_sha256"])}
+    required.update((item["source_path"], item["sha256"]) for item in result["inputs"])
+    required.update((item["path"], item["sha256"]) for item in result["artifacts"])
+    return required.issubset({tuple(item) for item in delivery["sources"]})
+
+
 def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
     """An already delivered exact native attempt needs no new model turn."""
     if (event.get('kind') not in {'worker_completed','job_completed'} or runtime.get('status')!='completed'
@@ -139,6 +193,14 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
     if payload.get('requires_user') or receipt.get('scientific_review',{}).get('passed') is False:return None
     for binding in delivery.get('native_bindings') or []:
         node=runtime.get('nodes',{}).get(binding.get('step_id'),{})
+        if node.get('contract', {}).get('tool') == 'run_analysis_sandbox':
+            if event['kind'] == 'worker_completed' and payload.get('step_id') == binding.get('step_id'):
+                try:
+                    if _delivered_sandbox(event, runtime, delivery, binding, node):
+                        return binding
+                except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+                    return None
+            continue
         if (node.get('status')!='succeeded' or not node.get('node_verification')
                 or not binding.get('token') or binding.get('token')!=node.get('token')
                 or not binding.get('attempt_id') or binding['attempt_id']!=node.get('attempt_id')
