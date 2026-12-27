@@ -133,6 +133,20 @@ def failure_reason(result, *, diagnostic=False):
             or obj.get('error')
             or isinstance(exit_code, (int, float)) and exit_code != 0):
         return str(obj.get('error') or obj.get('stderr') or obj.get('issues') or state or 'execution failed')[:4000]
+    # A single wrapped execution receipt may carry the terminal state inside
+    # results. Never recurse through tables, diagnostics or unrelated history.
+    # Once a scheduler has accepted a job, the job ledger governs its status.
+    nested = obj.get('results')
+    authoritative = any(k in obj for k in ('ok', 'success', 'failed', 'status', 'state',
+                                             'returncode', 'exit_code'))
+    if (not authoritative and not obj.get('submitted') and not obj.get('job_id')
+            and not obj.get('job_ids') and not obj.get('scheduler_job_id')
+            and isinstance(nested, dict)):
+        inner = str(nested.get('status') or nested.get('state') or '').strip().upper()
+        if (inner in FAILURE_STATES | {'EXECUTION_FAILED', 'VALIDATION_FAILED'}
+                and (nested.get('ok') is False or nested.get('success') is False
+                     or nested.get('failed') is True)):
+            return str(nested.get('error') or 'wrapped execution failed: ' + inner)[:4000]
     if isinstance(result, str) and result.lstrip().startswith('Error:'):
         return result[:4000]
     return ''

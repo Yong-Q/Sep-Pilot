@@ -437,3 +437,26 @@ def test_unconfirmed_terminal_record_cannot_pass_success_report_gate(tmp_path):
                                       'terminal': True, 'failed': False}])
     assert not gate['ok']
     assert '未确认' in gate['running'][0]
+
+
+@pytest.mark.parametrize('field,value', [('ok', False), ('failed', True), ('success', False)])
+def test_single_wrapped_failure_blocks_dependents(field, value):
+    from agents.recovery import tool_failure_reason
+    raw={'results':{field:value,'status':'failed','error':'incomplete output'}}
+    assert failure_reason(raw)=='incomplete output'
+    assert tool_failure_reason('write_file',json.dumps(raw))=='incomplete output'
+    assert not tool_failure_reason('read_file',raw)
+
+
+@pytest.mark.parametrize('outer', [
+    {'ok':True}, {'submitted':True,'job_id':'812'}, {'scheduler_job_id':'812.pbs'},
+    {'status':'completed'}, {'returncode':0}, {'job_ids':['812']},
+])
+def test_wrapped_data_cannot_revoke_an_authoritative_receipt(outer):
+    assert not failure_reason({**outer,'results':{'ok':False,'status':'failed'}})
+
+
+def test_nested_scientific_data_and_unconfirmed_status_do_not_block():
+    assert not failure_reason({'results':{'status':'FAILED'}})
+    assert not failure_reason({'results':[{'ok':False,'status':'failed'}]})
+    assert not failure_reason({'results':{'ok':True,'rows':[{'ok':False,'status':'failed'}]}})
