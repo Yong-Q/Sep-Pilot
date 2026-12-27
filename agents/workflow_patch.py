@@ -575,6 +575,23 @@ def complete_compute_contract(node, step_id, project_root, conversation_root):
     from fnmatch import fnmatchcase
     result = copy.deepcopy(node)
     from .membrane import ADAPTERS, DESIGN, RESULT
+    if result.get('tool') == 'run_pore_analysis':
+        args = result.setdefault('arguments', {})
+        outputs = result.get('expected_outputs', [])
+        if not outputs:
+            # Native pore analysis always publishes one CSV. A deterministic
+            # per-step path prevents two independent analyses sharing it.
+            if not args.get('output_csv'):
+                name = hashlib.sha256(step_id.encode()).hexdigest()[:24]
+                args['output_csv'] = str(Path(conversation_root).resolve() / 'pore' / name / 'pore_results.csv')
+            result['expected_outputs'] = [args['output_csv']]
+        elif len(outputs) == 1 and not args.get('output_csv'):
+            spec = normalize_output(outputs[0])
+            path = Path(spec['path'])
+            if (spec['kind'] == 'file' and path.suffix.lower() == '.csv'
+                    and not any(token in str(path) for token in ('*', '?', '['))):
+                args['output_csv'] = str(output_path(spec, conversation_root))
+        return result
     if result.get('tool') in ADAPTERS:
         args = result.setdefault('arguments', {})
         if result['tool'] == DESIGN and args.get('edit') and args.get('seed'):

@@ -64,3 +64,29 @@ def test_invalid_parallelism_cannot_reach_submission(prepared, tmp_path, invalid
     with pytest.raises(ValueError):
         module.submit_pore_analysis(cif_dir=str(inputs), work_dir=str(tmp_path/'work'), n_threads=invalid)
     assert not requests
+
+
+def test_two_worker_attempts_cannot_read_each_others_raw_output(prepared, tmp_path, monkeypatch):
+    module, inputs, requests = prepared
+    monkeypatch.setattr('agents.workspace.session_dir', lambda kind:tmp_path/kind)
+    for step,attempt in [('one','a'),('two','a'),('one','b')]:
+        set_context(username='bench',conv_id='session',step_id=step,attempt_id=attempt)
+        module.submit_pore_analysis(cif_dir=str(inputs),output_csv=str(tmp_path/(step+'.csv')))
+    work = [Path(req['work_dir'])for req in requests]
+    assert len(set(work))==3 and all(f.parent==tmp_path/'pore'for f in work)
+    assert all((f/'output').is_dir() for f in work)
+
+
+def test_zeo_output_is_explicit_and_per_step(tmp_path):
+    from agents.workflow_patch import complete_compute_contract as complete
+    root = tmp_path/'runs/u/c'
+    raw={'tool':'run_pore_analysis','expected_outputs':[],'arguments':{'cif_path':'a.cif'}}
+    a,b=[complete(raw,n,tmp_path,root) for n in ('one','two')]
+    assert a['expected_outputs']==[a['arguments']['output_csv']]
+    assert a['expected_outputs']!=b['expected_outputs']
+    assert Path(a['expected_outputs'][0]).is_relative_to(root)
+    assert complete(a,'one',tmp_path,root)==a
+    assert 'output_csv' not in raw['arguments']
+    path=str(root/'chosen.csv')
+    c=complete(dict(raw,expected_outputs=[path]),'one',tmp_path,root)
+    assert c['arguments']['output_csv']==path and c['expected_outputs']==[path]

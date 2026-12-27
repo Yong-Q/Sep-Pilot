@@ -202,12 +202,20 @@ def submit_pore_analysis(
 
     # 工作目录：优先显式指定，否则落在会话 runs/{user}/{conv}/pore
     if work_dir is None:
-        try:
-            sys.path.insert(0, str(_SDK_ROOT))
-            from agents.workspace import session_dir
-            work_dir = str(session_dir("pore"))
-        except Exception:
-            work_dir = str(_SDK_ROOT / "gcmc_output" / "pore")
+        from agents.workspace import session_dir
+        base = session_dir("pore")
+        ctx = get_context()
+        attempt = ctx.get('attempt_id') or ctx.get('runtime_token')
+        if attempt:
+            # The collector walks all raw outputs under its working directory.
+            # Never pool sibling steps or attempts, even for distinct CSV names.
+            from hashlib import sha256
+            identity = str(ctx.get('step_id', '')) + '/' + str(attempt)
+            work_dir = base / sha256(identity.encode()).hexdigest()[:24]
+            if work_dir.resolve() != work_dir:
+                raise ValueError('pore attempt directory cannot be a symlink')
+        else:
+            work_dir = base
     work_dir = str(Path(work_dir).expanduser())
     out_dir = os.path.join(work_dir, "output")
     csv_path = output_csv or os.path.join(work_dir, "pore_results.csv")
