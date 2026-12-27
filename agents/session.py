@@ -4385,6 +4385,9 @@ class Session:
 
         from .cache_context import with_runtime_context
         trimmed = with_runtime_context(trimmed, live_context)
+        if getattr(self, '_recipe_library', None) and 'discover_skills' in agent.function_map():
+            from .learned_recipes import project_recipes
+            project_recipes(self, agent.name, runtime, trimmed, history_compaction)
         # Provider compatibility is a request-only projection: never erase
         # persisted history, user input, or unmatched tool-result evidence.
         from .request_projection import drop_empty_assistant_messages

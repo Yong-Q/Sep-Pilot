@@ -19,7 +19,14 @@ def finished(factory, tmp_path, monkeypatch, request):
                 input_files=[dict(input_id="T1", format="csv", path=str(source))],
                 output_dir=str(output), network_access=False,
                 declared_outputs=[dict(name="summary.json", format="json")])
-    if getattr(request, "param", None) == "correct":
+    mode = getattr(request, "param", None)
+    if mode in {"clean", "corrected-clean"}:
+        args["script"] = (
+            "import json\n"
+            "value = int(open('/inputs/T1.csv').read().splitlines()[1])\n"
+            "open('/output/summary.json', 'w').write(json.dumps({'value': value}))"
+        )
+    if mode in {"correct", "corrected-clean"}:
         from types import SimpleNamespace
         from agents.report_authoring_session import ReportStageSession
 
@@ -133,3 +140,58 @@ def test_completed_sandbox_link_is_reviewable_but_never_scientific_acceptance(fi
     path.write_text('{"secret": 124}')
     assert not sources_unchanged(refs)
     assert not native_result_sources(state, root / "evidence", str(path))
+
+
+@pytest.mark.parametrize("finished, corrected", [("clean", False), ("corrected-clean", True)], indirect=["finished"])
+def test_reference_returns_exact_final_script_with_verified_call_digest(finished, corrected):
+    from agents.sandbox_recipe import sandbox_recipe_reference
+
+    root, state = finished
+    node_data = state["nodes"]["summarize"]
+    script = Path(node_data["result"]["correction_attempt_output_dir"]) / "script.py"
+    call = Path(node_data["result_ref"]["evidence_path"])
+    assert sandbox_recipe_reference(root, state, "summarize") == {
+        "script": script.read_text(),
+        "script_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "source_sha256": hashlib.sha256(call.read_bytes()).hexdigest(),
+        "input_formats": ["csv"], "output_formats": ["json"], "self_corrected": corrected,
+    }
+    assert sandbox_recipe_reference(root, state, "other") is None
+    assert sandbox_recipe_reference(root, state, None) is None
+    assert sandbox_recipe_reference(root, dict(state, username="other"), "summarize") is None
+    script.write_text("pass")
+    assert sandbox_recipe_reference(root, state, "summarize") is None
+
+
+def test_reference_rejects_sensitive_script_even_when_other_receipts_are_valid(finished):
+    from agents.sandbox_recipe import sandbox_recipe_reference
+    root, state = finished
+    assert sandbox_recipe_reference(root, state, "summarize") is None
+
+
+@pytest.mark.parametrize("script", [
+    "api_key='example'", "# token=example", "p='/home/user/out'",
+    "p='/tmp/../etc/passwd'", "p='runs/user/history'", r"p='\x2fhome/user'",
+    r"p=r'C:\private\results'", "import requests", "from urllib import request",
+    "u='https://invalid.test'", "p='oldconversation'", "x='sk-1234567890'",
+    "#" + "数" * 4096,
+], ids=["key", "token", "host", "escape", "runs", "encoded", "drive", "network", "import",
+        "url", "conversation", "credential", "byte-limit"])
+def test_reference_filters_private_or_nonportable_source(script):
+    from agents.sandbox_recipe import _portable_script
+    assert not _portable_script(script, Path("/project/runs/user/oldconversation"))
+
+
+def test_reference_allows_sandbox_paths_and_exact_byte_limit():
+    from agents.sandbox_recipe import _portable_script
+    clean = "paths=['/inputs/T1.csv','/tmp/work','/output/table.csv']\n#"
+    assert _portable_script(clean.ljust(12 * 1024), Path("/project/runs/user/oldconversation"))
+
+
+@pytest.mark.parametrize("network", ["requested", "final", "earlier"])
+def test_reference_declines_network_enabled_attempts_before_script_read(network):
+    from agents.sandbox_recipe import _reference
+    args = {"network_access": network == "requested"}
+    result = {"sandbox": {"network": network == "final"}, "correction_attempts": [
+        {"sandbox_network_enabled": network == "earlier"}, {"sandbox_network_enabled": False}]}
+    assert _reference(None, result, args, None, None) is None

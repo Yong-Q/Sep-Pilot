@@ -739,6 +739,13 @@ def _ensure_session(conv, *, publish=True, _expected_source=None):
         runtime_id = runtime_store.identity(conv.username, conv.conv_id)
         native_snapshot = lambda: runtime_store.snapshot(runtime_id)
         session._runtime_snapshot = native_snapshot
+        account = getattr(session.config, "_recipe_account", None)
+        session._recipe_library = None
+        if account and account[0] == conv.username:
+            from agents.learned_recipes import RecipeLibrary
+            session._recipe_library = RecipeLibrary(runtime_store, root, conv.username, conv.conv_id, account[1],
+                lambda: (conv.session is session and session._runtime_snapshot is native_snapshot
+                         and (conv.username, conv.conv_id) == (root.parent.name, root.name)))
         from agents.workflow_reply_guard import bind_workflow_reply_guard
         session._workflow_reply_check = bind_workflow_reply_guard(runtime_store,
             username=conv.username,conv_id=conv.conv_id,
@@ -1974,6 +1981,11 @@ async def run_agent_background(username: str, query: str, conv_id: str, lifecycl
             (await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id))
         except Exception:
             pass
+        else:
+            library = getattr(conv.session, "_recipe_library", None)
+            if (library and publication_id and delivery.get("review_status") == "verified"
+                    and any(Path(path).name == "script.py" for path, _ in delivery.get("sources", []))):
+                await _durable_io(library.remember, delivery)
 
     except Exception as e:
         if conv.current_uid == turn_uid:

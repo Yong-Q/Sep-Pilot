@@ -447,6 +447,8 @@ def config_for_user(username: str):
     from agents.config import get_config
     config = copy.copy(get_config())
     entry = user_metadata_snapshot(username)
+    if entry.get("created_at"):
+        config._recipe_account = (username, entry["created_at"])
     connection = entry.get("model_connection", {}) if isinstance(entry, dict) else {}
     if connection.get("mode") == "custom":
         config.model_provider = "anthropic"

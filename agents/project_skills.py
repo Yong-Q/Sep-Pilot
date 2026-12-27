@@ -117,9 +117,10 @@ TOOL_NAME = 'discover_skills'
 SCHEMA = {
     'description': ('Read advisory project skills and current tool owners. Use a short scientific query, '
                     'tool name or skill ID. Empty input lists skills. output_format optionally checks '
-                    'one prior successful data script in this conversation. Does not execute or authorize.'),
+                    'current-session scripts and learned recipes from this account. Pass an exact recipe_sha256 to inspect untrusted code once. Does not execute or authorize.'),
     'schema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'query': {'type': 'string', 'maxLength': 1024},
+        'recipe_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$', 'minLength': 64, 'maxLength': 64},
         'output_format': {'type': 'string', 'enum': ['csv', 'json', 'txt', 'file']},
     }},
 }
@@ -187,11 +188,11 @@ def _card(key, registry):
     return {**facts, 'sha256': hashlib.sha256(raw).hexdigest()}
 
 
-def discover(registry, query='', output_format=None):
+def discover(registry, query='', output_format=None, recipe_sha256=None):
     """No project paths, scheduler calls or user state are needed for discovery."""
     reply = {'ok': True, 'read_only': True, 'execution_authority': False,
              'note': 'Guidance only. Check current schemas, scope, approval and installation separately.'}
-    if not query.strip() and output_format is None:
+    if not query.strip() and output_format is None and recipe_sha256 is None:
         return {**reply, 'skills': sorted(SKILLS), 'aliases': dict(_aliases())}
     keys = match(query)
     if output_format and 'sandbox-analysis' not in keys:
@@ -200,9 +201,9 @@ def discover(registry, query='', output_format=None):
             'script_candidate': None}
 
 
-def session_discover(session, query='', output_format=None):
-    result = discover(session.registry, query, output_format)
-    if output_format and session._runtime_snapshot and session._evidence_root:
+def session_discover(session, query='', output_format=None, recipe_sha256=None):
+    result = discover(session.registry, query, output_format, recipe_sha256)
+    if (output_format or recipe_sha256) and session._runtime_snapshot and session._evidence_root:
         from .watch_context import get_context
         from .workspace import session_root
         from .sandbox_recipe import sandbox_recipe_candidate
@@ -213,7 +214,15 @@ def session_discover(session, query='', output_format=None):
         if session._evidence_root != root / 'evidence':
             return result
         state = session._runtime_snapshot() or {}
-        if all(state.get(k) == ctx[k] for k in ('username', 'conv_id')):
+        library = getattr(session, '_recipe_library', None)
+        if library:
+            # Only persist the summary. The next provider request can re-open one
+            # exact reference after verifying its call, source and current scope.
+            matches, _ = library.lookup(session, state, query, output_format, recipe_sha256, summaries_only=True)
+            result['learned_recipes'] = matches
+            if recipe_sha256 and matches:
+                result['inspect_recipe'] = recipe_sha256
+        if not recipe_sha256 and all(state.get(k) == ctx[k] for k in ('username', 'conv_id')):
             recipe = sandbox_recipe_candidate(root, state, output_format)
             if recipe:
                 result['script_candidate'] = {**recipe, 'script_path': str(root / recipe['script_path'])}

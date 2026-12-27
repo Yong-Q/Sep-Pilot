@@ -1,6 +1,7 @@
 """Read-only discovery of an owned, previously executed data-sandbox script."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 from pathlib import Path
@@ -101,7 +102,68 @@ def _verify_files(files, result, contract, args):
         raise ValueError("Unknown publication protocol")
 
 
-def _candidate(files, owner, step, node, output_format, *, review=False, remaining=0):
+_PRIVATE = re.compile(
+    r"secret|password|passwd|api[_ -]?key|access[_ -]?key|private[_ -]?key|token|authorization|bearer\s"
+    r"|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|eyJ)[A-Za-z0-9_.-]{8,}"
+    r"|(?:https?|ftp|file|ssh)://|[A-Za-z]:[\\/]|\\\\|(?:^|[/\\])\.\.[/\\]|~[/\\]"
+    r"|(?<![\w.])runs/|(?<![\w./])/(?!inputs(?:/|\b)|output(?:/|\b)|tmp(?:/|\b))[a-z_.]"
+    r"|\b(?:curl|wget|netcat|urlopen|__import__)\b|\bpip\s+install\b",
+    re.I,
+)
+_NETWORK_MODULES = {"socket", "requests", "urllib", "urllib3", "http", "httpx", "aiohttp", "ftplib",
+                    "smtplib", "paramiko", "websockets", "subprocess"}
+
+
+def _portable_script(script, root):
+    """Conservative disclosure filter for reference text, never execution approval."""
+    if len(script.encode()) > 12 * 1024:
+        return False
+    strings = [script]
+    conversation = re.compile(r"(?<![\w-])" + re.escape(root.name) + r"(?![\w-])")
+    for item in ast.walk(ast.parse(script)):
+        if isinstance(item, ast.Import):
+            if any(alias.name.partition(".")[0] in _NETWORK_MODULES for alias in item.names):
+                return False
+        elif isinstance(item, ast.ImportFrom) and (item.module or "").partition(".")[0] in _NETWORK_MODULES:
+            return False
+        elif isinstance(item, ast.Constant) and isinstance(item.value, (str, bytes)):
+            value = item.value
+            text = value.decode("utf-8") if isinstance(value, bytes) else value
+            if text.startswith("/") and text.split("/", 2)[1] not in {"inputs", "output", "tmp"}:
+                return False
+            if ".." in Path(text).parts:
+                return False
+            strings.append(text)
+    for value in strings:
+        if (_PRIVATE.search(value) or str(root) in value or conversation.search(value)
+                or re.search(r"(?:^|/|[\\'\"])\.\.(?:/|$)", value)):
+            return False
+    return True
+
+
+def _reference(files, result, args, path, producer):
+    from .plot_sandbox import _read
+
+    attempts = result["correction_attempts"]
+    if (args.get("network_access") is True or result["sandbox"]["network"] is not False
+            or any(item["sandbox_network_enabled"] is not False for item in attempts)):
+        return None
+    raw = _read(files.root, files.root / path, 12 * 1024)
+    if hashlib.sha256(raw).hexdigest() != result["script_sha256"]:
+        return None
+    script = raw.decode("utf-8")
+    if not _portable_script(script, files.root):
+        return None
+    inputs = [item["format"] for item in result["inputs"]]
+    outputs = [item["format"] for item in args["declared_outputs"]]
+    if (not set(inputs) <= {"csv", "json", "text", "png"}
+            or not set(outputs) <= {"csv", "json", "txt", "file"}):
+        return None
+    return dict(script=script, script_sha256=result["script_sha256"], input_formats=inputs,
+                output_formats=outputs, self_corrected=len(attempts) > 1, source_sha256=producer["sha256"])
+
+
+def _candidate(files, owner, step, node, output_format, *, review=False, remaining=0, reference=False):
     contract = node["contract"]
     args = node.get("effective_arguments") or contract["arguments"]
     ref = node["result_ref"]
@@ -124,6 +186,8 @@ def _candidate(files, owner, step, node, output_format, *, review=False, remaini
     checkpoint_call_witness(files, ref["checkpoint_path"], call, step_id=step, require_result_hash=True)
     script = _script(files, result, args)
     _verify_files(files, result, contract, args)
+    if reference:
+        return _reference(files, result, args, script, producer)
     if review:
         if producer["size"] > min(remaining, 2 * 1024**2):
             return None
@@ -162,7 +226,14 @@ def sandbox_recipe_candidate(root, state, output_format):
     return _lookup(root, state, output_format)
 
 
-def _lookup(root, state, output_format, *, selected=None, remaining=0):
+def sandbox_recipe_reference(root, state, step):
+    """Return only the selected owned offline script as untrusted reference data."""
+    if not isinstance(step, str) or not step:
+        return None
+    return _lookup(root, state, None, selected=step, reference=True)
+
+
+def _lookup(root, state, output_format, *, selected=None, remaining=0, reference=False):
     """Return at most one locator from a server-owned root and current runtime snapshot."""
     try:
         owner = {key: state[key] for key in ("username", "conv_id")}
@@ -189,9 +260,9 @@ def _lookup(root, state, output_format, *, selected=None, remaining=0):
             files = _RecipeFiles(root, owner)
             try:
                 return _candidate(files, owner, step, node, output_format,
-                                  review=selected is not None, remaining=remaining)
+                                  review=selected is not None, remaining=remaining, reference=reference)
             finally:
                 files.close()
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, SyntaxError, RuntimeError):
         return None
     return None
