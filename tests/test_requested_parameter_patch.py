@@ -202,3 +202,17 @@ def test_only_current_human_turn_can_authorize_downstream_reduction():
     assert Session._current_parameter_instruction(session) is None
     change['node']['arguments']['edit'] = 'CF3_to_CH3'
     assert not requested_parameter_patch([before], [change], goal, current_message=message['text'])
+
+
+def test_seed_reduction_accepts_description_only_restatement_but_no_other_executable_delta():
+    before, change, goal = _inventory_edit()
+    scorer = dict(step_id='predict', agent='analyst', tool='ml_unimof_predict', depends_on=['edit'],
+                  arguments=dict(input_path='/owned/edits/result.json'), expected_outputs=['predictions.json'])
+    update = dict(operation='upsert', step_id='predict', node=copy.deepcopy(scorer))
+    update['node']['description'] = 'Review the reduced batch'
+    def check():
+        return requested_parameter_patch([before, scorer], [change, update], goal,
+                                         current_message='仅选一个种子，直接继续')
+    assert check()['changes'][0]['after'] == 1
+    update['node']['arguments']['input_path'] = 'other.json'
+    assert not check()

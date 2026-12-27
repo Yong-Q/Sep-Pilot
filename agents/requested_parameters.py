@@ -140,8 +140,18 @@ def requested_parameter_patch(existing_steps, changes, goal, project_root=None, 
                 continue  # The remaining edit must pass the operational check.
             expected = goal.parameters.get(field)
             if field == 'seed_count':
-                if len(changes) != 1 or not goal.execution_authorized:
+                from .workflow_patch import execution_contract
+                if not goal.execution_authorized:
                     return None
+                # A planner can repeat the complete downstream graph to update
+                # descriptions. Count executable deltas, not the number of rows.
+                for other in changes:
+                    if other.get('step_id') == change['step_id']:
+                        continue
+                    prior = old.get(other.get('step_id'))
+                    if (not prior or other.get('operation') != 'upsert'
+                            or execution_contract(prior) != execution_contract(other.get('node') or {})):
+                        return None
                 expected = _requested_seed_reduction(current_message, before, existing_steps)
             if expected is None or isinstance(expected, (list, dict, bool)) or args.get(argument) != expected:
                 return None
