@@ -285,23 +285,25 @@ class FailureRecovery:
         rt=self.runtime;state=observed_state if observed_state is not None else rt.snapshot()
         if not self._authority(state,step_id):return None
         try:
-            revision=diagnostic_revision(state['nodes'][step_id]['contract']['tool'])
-            signature=_digest(_node_identity(state,step_id))
-            # Negative-only prefilter: native evidence is immutable per call ID.
-            # Later stage claims still authenticate and rehash their witnesses.
-            for existing in (state.get('failure_recovery')or{}).get('incidents',{}).values():
-                if (existing.get('step_id')==step_id and existing.get('token')==state['nodes'][step_id].get('token')
-                        and existing.get('diagnostic_revision')==revision
-                        and existing.get('observation_signature')==signature):return None
+            node = state['nodes'][step_id]
+            revision = diagnostic_revision(node['contract']['tool'])
+            identity = _node_identity(state, step_id)
+            signature = _digest(identity)
+            incident_id = _digest({
+                'owner': self.owner, 'workflow_id': rt.workflow_id, 'step_id': step_id,
+                'token': node['token'], 'attempt_id': node.get('attempt_id'),
+                'goal_version': state['goal_contract']['version'], 'plan_version': state['plan_version'],
+                'contract': execution_contract(node['contract']),
+            })[:32]
+            # An unchanged failure can survive a revision elsewhere in the DAG.
+            # Only the incident under the current approval can still wake its actor.
+            previous = (state.get('failure_recovery') or {}).get('incidents', {}).get(incident_id)
+            if (previous and previous.get('diagnostic_revision') == revision
+                    and previous.get('observation_signature') == signature):
+                return None
             proof=self._source(state,step_id)
         except (OSError,ValueError,KeyError,TypeError,PermissionError,AttributeError):return None
-        node=state['nodes'][step_id];identity=_node_identity(state,step_id)
-        incident_id=_digest({'owner':self.owner,'workflow_id':rt.workflow_id,'step_id':step_id,
-            'token':node['token'],'attempt_id':node.get('attempt_id'),
-            'goal_version':state['goal_contract']['version'],'plan_version':state['plan_version'],
-            'contract':execution_contract(node['contract'])})[:32]
         epoch=_digest({'diagnostic_revision':revision,'source':proof})
-        previous=(state.get('failure_recovery')or{}).get('incidents',{}).get(incident_id)
         if previous and previous.get('epoch')==epoch:return None
         with json_transaction(rt.store.path) as data:
             current=data.get('workflows',{}).get(rt.workflow_id,{})
@@ -324,20 +326,15 @@ class FailureRecovery:
                 'phase':'diagnosis_required','diagnostic_revision':revision,'epoch':epoch,'observation_signature':signature,
                 'revision':(old or{}).get('revision',0)+1,'event_revision':(old or{}).get('revision',0)+1,'evidence':proof,'history':history,
                 'read_only':True,'rounds':{},'created_at':(old or{}).get('created_at',time.time()),'updated_at':time.time()}
-            event_id='failure:'+rt.workflow_id+':'+incident_id+':diagnosis:'+epoch
             calls=[{'tool':'diagnose_job','arguments':{'job_id':job}}for job in incident['job_ids']]
             if not calls:calls=[{'tool':'inspect_runtime','arguments':{'tool_name':node['contract']['tool'],
                 'arguments':copy.deepcopy(node.get('effective_arguments')or node['contract'].get('arguments',{}))}}]
-            payload={'step_id':step_id,'runtime_id':rt.workflow_id,'workflow_id':rt.main._current_line_id,
-                'correlation_token':node['token'],'attempt_id':node.get('attempt_id'),
-                'origin_goal_version':incident['goal_version'],'plan_version':incident['plan_version'],
-                'requires_user':False,'failure_recovery':{'incident_id':incident_id,'epoch':epoch,
-                    'revision':incident['revision'],'stage':'diagnosis','role':'diagnostician',
-                    'diagnostic_calls':calls,'evidence':copy.deepcopy(proof),'retry_granted':False,
-                    'preserve_pending_scientific_question':True,'preserve_scientific_goal':True}}
-            records[incident_id]=incident
-            current.setdefault('outbox',{}).setdefault(event_id,{'event_id':event_id,
-                'kind':'worker_failure_recovery','payload':payload,'sent':False})
+            records[incident_id] = incident
+            # The same evidence epoch can recur after a deployment rollback.
+            # Include the incident revision as for every other stage handoff.
+            event_id = self._stage_event(current, incident, 'diagnosis', 'diagnostician')
+            stage = current['outbox'][event_id]['payload']['failure_recovery']
+            stage.update(diagnostic_calls=calls, evidence=copy.deepcopy(proof))
             return {'incident_id':incident_id,'event_id':event_id,'revision':incident['revision']}
 
     def _incident_current(self,state,incident):
