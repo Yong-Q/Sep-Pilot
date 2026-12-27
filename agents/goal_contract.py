@@ -75,9 +75,10 @@ _MIXTURE_EXCLUSION = re.compile(
     re.I,
 )
 _PURE_TASK = re.compile(
-    r"^(?:please\s+)?(?:(?:directly|immediately)\s+)?(?:compute|calculate|simulate|run)\b"
+    r"^(?:for\s+[\w.+/-]+(?:\s+(?:and|or)\s+[\w.+/-]+)*\s+)?"
+    r"(?:please\s+)?(?:(?:directly|immediately)\s+)?(?:compute|calculate|simulate|run)\b"
     r"[^;!?\n]*?\b(?:pure[- ](?:component|gas)|single[- ]component|pure\s+[A-Z][a-z]?\d+)\b"
-    r"|^(?:请|帮我|请帮我)?(?:直接|立即)?(?:分别|单独)?(?:计算|模拟|运行)[^。；！？\n]*?(?:纯组分|纯气体?|单组分)",
+    r"|^(?:(?:对|针对)\s*[\w.+/-]+\s*)?(?:请|帮我|请帮我)?(?:直接|立即)?(?:分别|单独)?(?:计算|模拟|运行)[^。；！？\n]*?(?:纯组分|纯气体?|单组分)",
     re.I,
 )
 
@@ -85,9 +86,14 @@ _PURE_TASK = re.compile(
 def _separate_components(text: str) -> bool:
     if not text or not _MIXTURE_EXCLUSION.search(text):
         return False
-    clauses = [part.strip() for part in _SCOPE_DELIMITER.split(text)]
+    # Quoted examples are not instructions.
+    text = re.sub(r'```.*?```|`[^`\n]+`|[“「『][^”」』]*[”」』]|"[^"\n]*"', ' ', text, flags=re.S)
+    # Treat conditional clauses conservatively. An unrelated conditional
+    # later in the request must not change the scope of a prior instruction.
+    clauses = [part.strip() for sentence in re.split(r'[。；;!?！？\n]|\.(?=\s|$)', text)
+               if not _CONDITIONAL.search(sentence) for part in re.split(r'[，,]', sentence)]
     return (any(_MIXTURE_EXCLUSION.fullmatch(c) for c in clauses)
-            and any(_PURE_TASK.search(c) and not _CONDITIONAL.search(c) for c in clauses))
+            and any(_PURE_TASK.search(c) for c in clauses))
 
 
 def _execution_scope_text(text: str) -> str:

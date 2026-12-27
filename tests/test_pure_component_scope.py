@@ -70,3 +70,23 @@ def test_previous_read_only_can_receive_a_plan_without_permission_to_launch():
     g.apply_user_message('Compute pure-component uptake for CH4 and CO2. Do not run a mixture simulation.')
     assert g.execution_mode == 'workflow' and not g.execution_authorized
     assert g.requires_plan_approval
+
+
+@pytest.mark.parametrize('text', [
+    'For A and B run separate pure-component isotherms. Do not simulate a mixture.',
+    'For MOF-5 please calculate single-component uptake. Do not run a mixture.',
+    '对材料A分别计算单组分吸附量。不要模拟混合气。',
+])
+def test_subject_before_action_can_scope_a_plan(text):
+    g = GoalContract.from_user_message(text)
+    assert g.execution_mode == 'workflow'
+    assert g.parameters['pure_components_only'] and not g.execution_authorized
+
+
+@pytest.mark.parametrize('text', [
+    'If authorized, run single-component adsorption. Do not simulate a mixture.',
+    'Read this example: "Calculate pure-component adsorption." Do not simulate a mixture.',
+    'For A run pure-component uptake. Do not simulate a mixture. Do not execute any jobs.',
+])
+def test_exclusions_do_not_override_conditional_or_quoted_context(text):
+    assert GoalContract.from_user_message(text).execution_mode == 'read_only'
