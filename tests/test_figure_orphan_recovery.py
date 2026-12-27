@@ -41,7 +41,7 @@ def interrupted(factory, tmp_path):
     with json_transaction(rt.store.path) as data:
         item = data["workflows"][rt.workflow_id]["nodes"]["plot"]
         item.update(status="uncertain", owner_pid=DEAD_PID, dispatch_phase="entered_tool",
-                    started_at=time.time()-2, error=recovery._ORPHAN, checkpoint_path=str(cp),
+                    started_at=time.time()-2, updated_at=time.time(), error=recovery._ORPHAN, checkpoint_path=str(cp),
                     output_baseline={str(output): None})
         data["leases"][token]["owner_pid"] = DEAD_PID
     rt.store.pause(rt.workflow_id, recovery._REASON, kind="reconciliation", step_id="plot")
@@ -181,3 +181,88 @@ def test_changed_directory_between_transactions_blocks_retry(interrupted, monkey
     monkeypatch.setattr(recovery, "_recover", replace)
     assert not recovery.recover_empty_figure(rt, "plot", old)
     assert output.is_dir() and rt.snapshot()["nodes"]["plot"]["status"] == "uncertain"
+
+
+@pytest.fixture
+def revised(interrupted):
+    from types import SimpleNamespace
+    from agents.workflow_user_control import bind_api_workflow_control
+
+    rt, old, output = interrupted
+    initial = rt.snapshot()["goal_contract"]
+    message = "继续，用已经完成的结果完成图和报告，换个新目录重新出图。不要重跑计算。"
+    assert rt.main.goal_contract.apply_user_message(message)
+    stamp = time.time()
+    latest = dict(text=message, time=stamp, goal_version=rt.main.goal_contract.version)
+    rt.main.context["last_authenticated_user_input"] = latest
+    owner = dict(username=rt.username, conv_id=rt.conv_id)
+    conv = SimpleNamespace(**owner, session=rt.main)
+    bind_api_workflow_control(conv, rt.main)
+    checkpoint = dict(owner=owner, goal_contract=rt.main.goal_contract.to_dict(),
+                      context=dict(last_authenticated_user_input=latest), checkpoint_at=stamp)
+    (rt.root / "session_checkpoint.json").write_text(json.dumps(checkpoint))
+    return rt, old, output, initial, conv
+
+
+def test_new_user_goal_retires_attempt_without_moving_or_dispatching(revised, monkeypatch):
+    rt, old, output, initial, _ = revised
+    inode = output.stat().st_ino
+    before = rt.snapshot()["nodes"]["source"]
+    monkeypatch.setattr(rt.pool, "submit", lambda *args: pytest.fail("unexpected dispatch"))
+    rt.tick()
+    state = rt.snapshot()
+    stopped = state["nodes"]["plot"]
+    assert state["status"] == "needs_user" and state["pause_kind"] == "user_change"
+    assert stopped["status"] == "failed" and stopped["phase"] == "stopped"
+    assert state["goal_contract"] == initial and state["nodes"]["source"] == before
+    assert stopped["dispatch_phase"] == "retired_before_sandbox"
+    assert stopped["figure_retirement"]["previous_dispatch_phase"] == "entered_tool"
+    assert stopped["tool_returned"] is False
+    assert stopped["figure_retirement"]["retry_granted"] is False
+    assert stopped["figure_retirement"]["sandbox_executed"] is False
+    assert stopped["figure_retirement"]["scientific_acceptance"] is False
+    assert old["token"] not in rt.store.snapshot()["leases"]
+    assert not rt.store.claim(rt.workflow_id, "plot")
+    assert output.stat().st_ino == inode and not list(output.iterdir())
+    assert not list(output.parent.glob(".interrupted-figure-*"))
+    assert not recovery.recover_empty_figure(rt, "plot", old, previous_goal=initial)
+
+
+@pytest.mark.parametrize("change", [
+    "no_control", "revoked", "no_message", "wrong_owner", "wrong_time", "wrong_version",
+    "different_approval", "different_plan", "stale_checkpoint", "no_replay", "contribution", "staged",
+])
+def test_new_goal_requires_authentication_and_original_empty_attempt(revised, change):
+    rt, old, output, initial, conv = revised
+    message = rt.main.context["last_authenticated_user_input"]
+    checkpoint = rt.root / "session_checkpoint.json"
+    if change == "no_control":
+        del rt.main._native_workflow_control
+    elif change == "revoked":
+        conv.interrupt_requested = True
+    elif change == "no_message":
+        rt.main.context.pop("last_authenticated_user_input")
+    elif change == "wrong_owner":
+        data = json.loads(checkpoint.read_text())
+        data["owner"]["username"] = "other"
+        checkpoint.write_text(json.dumps(data))
+    elif change == "wrong_time":
+        message["time"] = old["started_at"] - 1
+    elif change == "wrong_version":
+        message["goal_version"] -= 1
+    elif change == "different_approval":
+        rt.main.goal_contract.approved_nodes[0]["arguments"]["path"] = "other"
+    elif change == "different_plan":
+        rt.main.goal_contract.approved_plan_version += 1
+    elif change == "stale_checkpoint":
+        checkpoint.write_text("{}")
+    elif change == "no_replay":
+        rt.main.goal_contract.directives.pop()
+    elif change == "contribution":
+        (output / "attempt-1").mkdir()
+    elif change == "staged":
+        with json_transaction(rt.store.path) as data:
+            data["workflows"][rt.workflow_id]["nodes"]["plot"]["figure_recovery_intent"] = {"x": 1}
+    before = rt.store.snapshot()
+    assert not recovery.recover_empty_figure(rt, "plot", old, previous_goal=initial)
+    assert rt.store.snapshot() == before and output.is_dir()

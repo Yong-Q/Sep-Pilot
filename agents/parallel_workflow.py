@@ -5583,9 +5583,18 @@ class ParallelWorkflow:
                 for step_id, node in state.get('nodes', {}).items():
                     tool = node.get('contract', {}).get('tool')
                     if (tool == 'generate_result_figures' and node.get('status') == 'uncertain'
-                            and step_id not in blocked_nodes and not state.get('user_paused')
-                            and state.get('goal_contract') == self.main.goal_contract.to_dict()):
+                            and step_id not in blocked_nodes and not state.get('user_paused')):
                         from .figure_orphan_recovery import recover_empty_figure
+                        saved_goal = state.get('goal_contract') or {}
+                        if saved_goal != self.main.goal_contract.to_dict():
+                            retired = recover_empty_figure(self, step_id, node, control_valid,
+                                                           previous_goal=saved_goal)
+                            if retired:
+                                self._step_metadata(step_id, status='failed', done=False, validation={
+                                    'figure_retirement': retired, 'runtime_token': node['token'],
+                                    'resource_leases': [], 'lease_released': True})
+                                return
+                            continue
                         proof = recover_empty_figure(self, step_id, node, control_valid)
                         if proof:
                             reconciled_result = True
