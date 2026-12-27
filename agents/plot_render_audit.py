@@ -135,7 +135,8 @@ def inspect_figure(figure):
         'axes':reports,'blocking_diagnostics':blocking[:16],'notes':notes[:32]}
 
 
-def install():
+def install(default_dpi=None, pixel_limit=None):
+    import matplotlib as mpl
     from matplotlib.figure import Figure
     original=Figure.savefig
     def checked_savefig(self,*args,**kwargs):
@@ -150,5 +151,11 @@ def install():
         sys.stderr.write(PREFIX+encoded+'\n');sys.stderr.flush()
         if report['blocking_diagnostics']:
             raise NativePlotVisibilityError('\n'.join(report['blocking_diagnostics'][:4]))
+        # Respect explicit DPI. Fit wide legacy figures into the existing
+        # output budget before rendering, leaving headroom for tight layout.
+        if default_dpi and 'dpi' not in kwargs and mpl.rcParams['savefig.dpi'] == 'figure':
+            inches = max(self.get_size_inches())
+            if inches > 0:
+                kwargs['dpi'] = min(default_dpi, max(1, int(0.94 * pixel_limit / inches)))
         return original(self,*args,**kwargs)
     Figure.savefig=checked_savefig

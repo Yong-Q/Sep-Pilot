@@ -159,7 +159,10 @@ def secure_child(root,timeout,ready,mode='plot'):
     import runpy
     if mode=='plot':
         instrumentation=runpy.run_path('/code/native_plot_audit.py',run_name='__native_plot_audit__')
-        instrumentation['install']()
+        with open('/inputs/figure_style.json', encoding='utf-8') as stream:
+            style = json.load(stream)
+        runpy.run_path('/code/figure_style.py')['apply_style'](style)
+        instrumentation['install'](style['png_dpi'], native_png_output_contract()['width_px']['max'])
     runpy.run_path('/code/script.py',run_name='__main__')
 
 

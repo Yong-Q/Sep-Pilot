@@ -37,7 +37,7 @@ Independent nodes can run concurrently. For a Slurm calculation, the executor re
 
 The agent that encounters a missing file can consult the task's source index and continue. Repeated failures can reach the supervisor and repair agent, which pass the coordinator a proposed change and the evidence needed to verify it. The operations panel shows which role has received the handoff.
 
-Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
+Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. The [figure style guide](docs/llm-result-plotting.md) explains the shared palette, sizing, editable exports and how to override the defaults. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
 
 ### Example: screening membranes for CO₂/N₂ separation
 

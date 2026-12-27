@@ -69,7 +69,7 @@ def describe(raw,descriptor,index):
     if fmt is None:fmt='json'if suffix=='.json'else'csv'if suffix=='.csv'else'png'if suffix=='.png'else'text'if suffix in TEXT_SUFFIXES else None
     if fmt not in FORMATS:raise ValueError('sandbox input must be CSV, JSON, PNG or controlled UTF-8 text')
     name=descriptor.get('input_id')or'input'+str(index)
-    if not isinstance(name,str)or not ID.fullmatch(name)or name.lower()in{'audit','guidance_index'}or name.lower().startswith('guidance'):
+    if not isinstance(name,str)or not ID.fullmatch(name)or name.lower()in{'audit','guidance_index','figure_style','output_contract'}or name.lower().startswith('guidance'):
         raise ValueError('plot input ID must be a unique safe literal name')
     filename=name+FORMATS[fmt]
     units=descriptor.get('units')or{}

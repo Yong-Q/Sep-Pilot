@@ -375,6 +375,13 @@ def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeo
             _write(codefd,'script.py',script.encode())
             helper=Path(__file__).with_name('plot_render_audit.py')
             _write(codefd,'native_plot_audit.py',_read(helper.parent,helper,256*1024))
+            from .figure_style import figure_style
+            style = figure_style()
+            style_raw = json.dumps(style, sort_keys=True).encode()
+            _write(inputsfd, 'figure_style.json', style_raw)
+            _write(codefd, 'figure_style.py', _read(helper.parent, helper.with_name('figure_style.py'), 256*1024))
+            receipt['figure_style'] = {'name': style['name'], 'sha256': hashlib.sha256(style_raw).hexdigest(),
+                                       'scope': 'initial_defaults_only' if _mode == 'plot' else 'available_on_request'}
             for filename,raw,descriptor,audit in zip(names,sources,descriptors,audits):
                 if raw is not None:
                     _write(inputsfd,filename,raw)

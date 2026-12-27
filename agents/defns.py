@@ -1010,6 +1010,7 @@ for _result_agent in (ANALYST, COMMUNICATOR):
     _result_agent.instructions += """
 ## 原生绘图与DAG交付
 当任务需要图时，自己根据真实结果表编写Python代码，调用plot_result_code；不是固定图形模板。
+用户指定的颜色、尺寸、格式优先，跨图保持同一对象的配色、标记和单位一致。plot_result_code 已加载 Sep-Pilot 默认样式，读取 /inputs/figure_style.json 获取语义色和尺寸。需要 PDF 或 SVG 时用 run_analysis_sandbox 声明文件输出，在绘图脚本中用 runpy.run_path('/code/figure_style.py')['apply_style'](json.load(open('/inputs/figure_style.json'))) 加载样式。
 先读实际CSV列/单位/方法/缺值，脚本读/inputs/tableN.csv和/inputs/audit.json，仅写/output/*.png。
 必须标注单位/方法/来源，缺值不能补零或伪造；未知单位明确写unspecified，异方法分组并说明适用限制。
 将绘图设为结果分析之后的独立DAG节点（analyst或communicator），依赖真实数据节点，声明会话内新output_dir及实际PNG和manifest.json expected_outputs；最终报告依赖绘图节点并引用真实产物。
@@ -1035,7 +1036,8 @@ actual artifacts and bind downstream inputs using the schema; use sandbox feedba
 to repair code without routing generated Python through a general shell. The
 ordinary user approval and scientific constraint checks remain authoritative.
 For a figure node use generate_result_figures(source_steps, instructions, output_dir):
-the runtime analyst writes Python code after reading actual data, so the planner
+preserve user-specified styling in instructions. The runtime analyst receives
+the project style and writes Python code after reading actual data, so the planner
 must not generate a fixed script or schedule a shell for plotting.
 Read current tool schemas rather than falling back to run_bash Python. Existing
 evidence-index files are audit artifacts, not a complete scientific manuscript.

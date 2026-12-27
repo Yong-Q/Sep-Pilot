@@ -1,74 +1,43 @@
-# LLM result plotting in an OS sandbox
+# Sep-Pilot scientific figures
 
-The analyst/communicator writes task-specific Python, reads actual owned CSVs,
-and calls `plot_result_code`. Plot types and layouts are chosen by the agent;
-there is no fixed chart template. New attempts use new output directories.
-The normal DAG tool node depends on actual result-table producers and declares
-its PNGs and `manifest.json`; the report node then depends on that plot node.
+The planner passes the user's visual brief, source steps and a fresh output directory to `generate_result_figures`. The analyst sees the actual data and the project style before writing Python. It chooses the chart and may override every visual default. A follow-up brief such as “use grayscale, distinguish the gases with circles and triangles, and use a single column” takes priority. Preserve those choices when repairing an attempt.
 
-`read_result_guidance` loads only selected, hash-verified Nature figure/writing
-pages. The roles' always-loaded router is small; no figure/backend gate runs for
-ordinary status chat. Python is the user's explicit default; an explicit R
-request is respected, but this first native executor is Python-only and does not
-pretend to execute R. Selected guidance may be staged read-only with
-`guidance_files`; the LLM reads guidance via a native read tool, not by claiming
-the remote model itself runs inside the process sandbox.
+## Sep-Pilot v1
 
-## Isolation and bounds
+| Element | Default |
+|---|---|
+| Parent and candidate | Slate `#91A7B5` and teal `#007469`. Pair color with a label, marker or line pattern. Use the darker axis color for small parent markers. |
+| Adsorption and transport | Rose `#AF265F` and violet `#6348A0`. Use these in headings if the series already encode structures. |
+| Other series | Blue `#245579` first. Keep identical meanings across panels. |
+| Canvas and axes | White background, ink `#162735`, axes `#415565`, optional light grid `#DDE5EA`. |
+| Typography | Available sans serif, with Arial preferred. Axis labels 9 pt, ticks and legends 8 pt, titles and bold lowercase panel letters 10 pt. Use mathtext for formulas. |
+| Line widths | Axes 0.75 pt, data 1.5 pt. |
+| Size | Single column 89 mm or wide 180 mm. A wide panel is about 7.09 inches. |
+| PNG | Aim for 500 dpi. The plot worker scales the default for wide canvases to fit the 4096-pixel limit. Explicit export DPI takes priority. |
+| Editable exports | SVG with text and PDF with TrueType fonts through the general analysis sandbox. Keep the exact script and input data. |
 
-Linux x86-64 compute allocation only. The trusted launcher uses user, mount,
-PID, IPC and network namespaces; tmpfs root, read-only system/Python runtime, script
-and input snapshots; chroot; no capabilities; no-new-privileges; seccomp denies
-process creation/exec, sockets, SysV/POSIX message-queue IPC, ptrace, mount and namespace changes. Only
-same-process thread creation is permitted for matplotlib; clone3 returns
-ENOSYS so libc can use checked clone flags. No project source, account state or
-other conversation is mounted. It is an OS process boundary, not a VM or a
-promise against kernel vulnerabilities or a hostile writer with the same host
-UID. Trusted code/runtime installation remains operator-controlled.
+Use one visual encoding per variable. For example, place paired parent and edited structures on the same scale and separate model predictions into labeled panels. Keep a physical reference such as a ratio of one visible where meaningful. Distinguish missing data from zero and predictions from measurements. Linear bars start at zero. Label the units, methods, conditions and uncertainty relevant to the comparison. Long explanations belong in the caption.
 
-The script runs for 1–60 seconds with CPU, 2 GiB virtual-address-space and
-16 MiB per-file limits; output and temporary tmpfs mounts are 32 MiB each,
-root tmpfs is 96 MiB (all charged to the allocation's RAM). Input CSVs are
-bounded to 8 MiB each / 16 MiB total, at most 8 tables / 10,000 rows / 128
-columns. The namespace parent copies only 1–8 verified regular PNGs, at most
-4096×4096 pixels, after the child stops. The launcher process tree is killed
-and drained on outer timeout/cancellation. No fallback to unrestricted Python.
-node05 real namespace/render/attack tests are required; a temporary directory
-alone or login-node bwrap availability does not establish compute isolation.
+## Using the style
 
-## Evidence and limitations
+[The Python profile](../agents/figure_style.py) supplies both the author request and the read-only file `/inputs/figure_style.json`. Every attempt records its profile hash and implementation hashes. Those identify the initial settings. The retained script and actual image show what was rendered.
 
-Retained: exact script, read-only input snapshots, unit/method/missing/nonfinite
-audits, selected guidance and SHA, implementation SHA, exit/timeout and logs,
-PNG size/content hashes and manifest. Unit declarations are caller-supplied,
-not independently proved by a column name. No missing data is automatically
-filled or science value generated by native code. The agent must label source,
-units, method and partial/nonconverged status and review its actual chosen code.
-Different methods or units must not be silently treated as identical.
+The dedicated plot sandbox applies Matplotlib defaults automatically and publishes PNGs. For PDF or SVG, assign `run_analysis_sandbox` to an analyst or communicator with the requested filenames declared as file outputs. Load the same defaults explicitly in that script.
 
-The result is `rendered_needs_review`, `scientific_acceptance=false` and
-`sandbox_derived_unverified`: image integrity is not a scientific or visual
-judgement. There is currently no PNG-to-provider-image bridge; visual review
-stays explicitly pending. Later owner-auth image loading must bind current
-session, exact artifact SHA and provider image capability; a text-only provider
-must report unsupported. No current download or vision capability is invented.
+```python
+import json
+import runpy
+from pathlib import Path
 
-Scripts are reusable; old plots are not cached. Input/script/implementation
-identities are recorded, but arbitrary imports, fonts and randomness are not a
-complete operator-locked runtime. The dedicated fingerprint returns None and
-parallel execution cannot fall back to a coarse cache. Every new plot attempt
-requires a fresh output directory, preserving earlier results and failures.
+style = json.loads(Path("/inputs/figure_style.json").read_text())
+runpy.run_path("/code/figure_style.py")["apply_style"](style)
+# Read the declared inputs, then create and save the requested figure.
+```
 
-## Sources and packaging
+The general data sandbox loads no plotting libraries unless the script requests them. Both paths retain the inputs, script, logs and manifest. Use a new directory for each attempt.
 
-MatOS `DingyangLyu/MatOS` commit a50fd7613346a59f13e87a8bc368d0cec048585d
-was read as a workflow reference (write/run/check/repair). Its authored source
-and skill packages are PolyForm Noncommercial 1.0.0; none are copied here.
-This implementation independently uses Python standard-library OS interfaces.
+## Review and recovery
 
-User-provided local Nature routers/static text/references and writing `_shared`
-fragments are packaged by explicit request, with per-file SHA manifest, about
-286 KiB. No private templates, assets, external paths, example images, PDFs or
-executables are included. No separate license file was present in those local
-skill trees; the manifest does not assert a permissive public redistribution
-license. Deployment for this owner and public licensing are distinct questions.
+The plot worker accepts one to eight regular PNG files in `/output`, up to 4096 pixels per side and 16 MiB per image. Read `/inputs/output_contract.json` for runtime limits. The analyst receives the previous code and concrete diagnostics when a correction is needed.
+
+The visual reviewer compares actual PNGs to source evidence when the provider supports image input. A clipped observation, unreadable overlap or explicit contradiction needs correction. A preference for another color or layout is advisory. The report can reuse the exact reviewed PNG bytes. Visual approval does not establish physical convergence or scientific validity. An unavailable sandbox or reviewer remains visible in the receipt.
