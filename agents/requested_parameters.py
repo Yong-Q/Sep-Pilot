@@ -127,6 +127,16 @@ def requested_parameter_patch(existing_steps, changes, goal, project_root=None, 
         for argument in set(prior_args) | set(args):
             if prior_args.get(argument) == args.get(argument):
                 continue
+            if argument == 'script' and after.get('tool') == 'run_analysis_sandbox':
+                from .csv_export_edit import csv_edit_proof
+                if len(changes) != 1 or change['step_id'] != after.get('step_id'):
+                    return None
+                edit = csv_edit_proof(before, after, existing_steps, goal, current_message)
+                if not edit:
+                    return None
+                proof.append(edit)
+                args[argument] = prior_args[argument]
+                continue
             field = None
             if argument == 'cycles' and after.get('tool') in {'run_gcmc_batch', 'run_gcmc_isotherm'}:
                 field = 'cycles'
