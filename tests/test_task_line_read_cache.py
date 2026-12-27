@@ -143,3 +143,39 @@ def test_replacement_while_decoding_retries_without_caching_stale_data(tmp_path,
     monkeypatch.setattr(task_line.json, 'loads', swap)
     assert store.get_line('one', '', '')['title'] == 'new'
     assert store.all_lines() == [{'title': 'new'}]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_in_place_edit_with_identical_stat_in_large_document(tmp_path, monkeypatch, available):
+    path = tmp_path / 'lines.json'
+    prefix = b'{"one":{"padding":"' + b'x' * 2_000_000 + b'","title":"'
+    path.write_bytes(prefix + b'old","suffix":"' + b'y' * 2_000_000 + b'"}}')
+    when = path.stat().st_mtime_ns
+    # Emulate a coarse filesystem clock even on hosts with fine resolution.
+    monkeypatch.setattr(task_line, '_identity', lambda st: (st.st_ino, st.st_size))
+    if not available:
+        monkeypatch.setattr(task_line, '_watch_sources', lambda sources: None)
+    store = task_line.TaskLineStore(path)
+    if available:
+        assert store._read_watch is not None
+    assert store.get_line('one', '', '')['title'] == 'old'
+    with path.open('r+b') as stream:
+        stream.seek(len(prefix))
+        stream.write(b'new')
+    os.utime(path, ns=(when, when))
+    assert store.get_line('one', '', '')['title'] == 'new'
+
+
+def test_large_cached_read_does_not_reopen_document(tmp_path, monkeypatch):
+    path = tmp_path / 'lines.json'
+    path.write_text(json.dumps({'one': {'title': 'first'}, 'two': {'payload': 'x' * 4_000_000}}))
+    store = task_line.TaskLineStore(path)
+    assert store._read_watch is not None
+    original = open
+
+    def checked(name, *args, **kwargs):
+        assert os.fspath(name) != str(path)
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(task_line, 'open', checked, raising=False)
+    assert store.get_line('one', '', '') == {'title': 'first'}

@@ -17,6 +17,7 @@ TaskLine 提供一条**持久化、可查询的任务线**：
 from __future__ import annotations
 
 import copy
+import ctypes
 import json
 import os
 import stat
@@ -41,12 +42,42 @@ def _scope(username=None, conv_id=None):
     return username or '', conv_id or ''
 
 
+def _watch_sources(sources):
+    """A private, unread event queue per snapshot, closed on invalidation."""
+    # Linux can report identical ctime even across an in-place rewrite. The
+    # first modification, attribute change, lost watch or overflow invalidates
+    # the entire snapshot. Never drain and reuse a queue after a change.
+    try:
+        libc = ctypes.CDLL(None)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd < 0:
+            return None
+        queue = os.fdopen(fd, 'rb', buffering=0)
+        # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF
+        for path, _, _ in sources:
+            if libc.inotify_add_watch(fd, os.fsencode(path), 0xC0E) < 0:
+                queue.close()
+                return None
+        return queue
+    except (AttributeError, OSError):
+        return None
+
+
+def _unchanged(queue):
+    try:
+        return queue.read(4096) is None  # nonblocking EAGAIN
+    except (OSError, ValueError):
+        return False
+
+
 class TaskLineStore:
     """Persistent store of pipeline task lines."""
 
     def __init__(self, file_path: str = ""):
         self._file = os.fspath(file_path or LINE_FILE)
         self._read_identity = None
+        self._read_watch = None
+        self._read_bytes = None
         self._lines: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._load(read_only=True)
@@ -73,14 +104,23 @@ class TaskLineStore:
         source = self._file
         # Writers always reload under the process lock. Their mutable objects
         # must never serve as cached reads, including after failed commits.
-        if not read_only:
-            self._read_identity = None
+        queue = self._read_watch
+        self._read_watch = None
         try:
             for _ in range(3):
                 sources = self._sources()
-                if read_only and self._read_identity == sources:
+                identity_key = (os.getpid(), sources)
+                if read_only and self._read_identity == identity_key and queue and _unchanged(queue):
+                    self._read_watch = queue
                     return
+                if queue:
+                    queue.close()
                 self._read_identity = None
+                queue = _watch_sources(sources) if read_only and sources else None
+                # Resource-limited systems can run out of watches. Compare the
+                # actual bytes in that case, with no dependence on timestamps.
+                fallback = read_only and len(sources) == 1 and queue is None
+                snapshot = None
                 lines = {}
                 for index, (source, _, identity) in enumerate(sources):
                     with open(source, encoding="utf-8") as stream:
@@ -89,6 +129,11 @@ class TaskLineStore:
                         raw = stream.read()
                         if _identity(os.fstat(stream.fileno())) != identity:
                             break
+                    if fallback:
+                        snapshot = raw
+                        if self._read_bytes == raw:
+                            lines = self._lines
+                            continue
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise ValueError('task line file must contain a JSON object')
@@ -99,15 +144,21 @@ class TaskLineStore:
                             if key not in lines or str(value.get('updated_at', '')) >= str(lines[key].get('updated_at', '')):
                                 lines[key] = value
                 else:
-                    if sources == self._sources():
+                    if sources == self._sources() and (queue is None or _unchanged(queue)):
                         self._lines = lines
-                        if read_only:
-                            self._read_identity = sources
+                        self._read_bytes = snapshot
+                        if queue:
+                            self._read_identity = identity_key
+                            self._read_watch = queue
                         return
             raise ValueError('task line files changed repeatedly during load')
         except Exception as error:
             self._read_identity = None
+            self._read_bytes = None
             raise RuntimeError(f'task line load failed; preserving source file {source}: {error}') from error
+        finally:
+            if queue and queue is not self._read_watch:
+                queue.close()
 
     def _save(self) -> None:
         try:
