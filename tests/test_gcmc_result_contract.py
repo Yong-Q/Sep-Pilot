@@ -242,3 +242,40 @@ def test_repair_handles_timestamp_drift_only_on_rehashed_files(completed_gcmc, m
     else:
         with pytest.raises(ValueError, match='proof changed'):
             runtime.revalidate_outputs('gcmc', None)
+
+
+@pytest.mark.parametrize('pattern', ['**/output_*.data', '**/Output/System_0/output_*.data', '**/*.data'])
+@pytest.mark.parametrize('absolute', [True, False])
+def test_single_pressure_recursive_proposal_is_bounded_before_validation(tmp_path, pattern, absolute):
+    from agents.output_contract import normalize_output
+    root = tmp_path / 'runs/u/c'
+    spec = dict(kind='directory', path=str(root) if absolute else '.', pattern=pattern, min_count=2)
+    proposed = dict(tool='run_gcmc_isotherm', arguments=dict(ARGS), expected_outputs=[spec])
+    with pytest.raises(ValueError):
+        normalize_output(spec)
+    bounded = complete_compute_contract(proposed, 'g', tmp_path, root)
+    assert bounded['expected_outputs'] == [dict(kind='directory', path='P_1.00e+05/Output/System_0',
+                                              pattern=pattern.split('/')[-1], min_count=2)]
+    assert proposed['expected_outputs'][0]['pattern'] == pattern
+    assert bounded['arguments'] == proposed['arguments']
+    assert normalize_output(bounded['expected_outputs'][0])
+
+
+@pytest.mark.parametrize('change', [
+    {'path':'../outside'}, {'path':'/tmp'}, {'pattern':'**/../*.data'},
+    {'pattern':'**/foreign/*.data'}, {'other': True}, {'min_count': 0},
+    {'pattern':'**/*.csv'}, {'pattern':'**/Output/System_1/*.data'},
+])
+def test_reject_unbound_recursive_contract(tmp_path, change):
+    spec = dict(kind='directory', path='.', pattern='**/output_*.data')
+    candidate = dict(tool='run_gcmc_isotherm', arguments=dict(ARGS), expected_outputs=[{**spec, **change}])
+    with pytest.raises(ValueError):
+        complete_compute_contract(candidate, 'g', tmp_path, tmp_path/'runs/u/c')
+
+
+def test_recursive_glob_must_not_discard_other_native_cases(tmp_path):
+    spec = dict(kind='directory', path='.', pattern='**/*.data')
+    args = dict(ARGS, pressure_end=2, n_pressure_points=2)
+    candidate = dict(tool='run_gcmc_isotherm', arguments=args, expected_outputs=[spec])
+    with pytest.raises(ValueError):
+        complete_compute_contract(candidate, 'g', tmp_path, tmp_path/'runs/u/c')

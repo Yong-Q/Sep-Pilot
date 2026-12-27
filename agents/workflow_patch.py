@@ -579,7 +579,23 @@ def complete_compute_contract(node, step_id, project_root, conversation_root):
         return result
     if result.get('tool') in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         from .gcmc_results import native_output_contract
-        original=[normalize_output(value) for value in result.get('expected_outputs',[])]
+        outputs = result.get('expected_outputs', [])
+        # Some proposals describe nested RASPA files using a recursive glob.
+        # Convert only a single, unambiguous native case rooted at the current
+        # conversation. Never evaluate the glob or relax the shared validator.
+        if len(outputs) == 1 and isinstance(outputs[0], dict):
+            spec = outputs[0]
+            pattern = spec.get('pattern')
+            if (spec.get('kind') == 'directory' and isinstance(pattern, str)
+                    and re.fullmatch(r'\*\*/(?:Output/System_0/)?(?:output_)?\*\.data', pattern)
+                    and spec.get('path') in ('.', str(Path(conversation_root).resolve()))):
+                bounded = normalize_output({**spec, 'pattern': pattern.rsplit('/', 1)[1]})
+                native = native_output_contract(result['tool'], result.get('arguments', {}))
+                if native is not None:
+                    result['expected_outputs'] = [{**native[0], 'pattern': bounded['pattern'],
+                                                   'min_count': bounded.get('min_count', 1)}]
+                    return result
+        original=[normalize_output(value) for value in outputs]
         if len(original)>1:return result
         if original:
             spec=original[0]
