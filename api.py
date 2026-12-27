@@ -3490,6 +3490,18 @@ async def _reserve_and_schedule_lifecycle_main(conv, event, store):
 async def _dispatch_conversation_lifecycle(username, conv, store):
     (await _durable_io(store.recover_claims))
     (await _durable_io(store.heartbeat))
+    from agents import workflow_idle
+    cached_runtime = _workflow_runtimes.get((username, conv.conv_id))
+    idle_source = None
+    if cached_runtime is not None and getattr(conv.session, 'task_complete', False) is True:
+        idle_source = await asyncio.to_thread(workflow_idle.signature, conv, cached_runtime, store, _watch)
+        if (idle_source and await asyncio.to_thread(
+                workflow_idle.can_skip, conv, cached_runtime, store, _watch, idle_source)
+                and _workflow_runtimes.get((username, conv.conv_id)) is cached_runtime
+                and cached_runtime.main is conv.session and cached_runtime.job_watch is _watch):
+            return
+    if getattr(cached_runtime, '_idle_sweep', None):
+        cached_runtime._idle_sweep = None
     runtime_state = (await asyncio.to_thread(conv.session._runtime_snapshot)) if conv.session._runtime_snapshot else {}
     if runtime_state:
         runtime = _ensure_workflow_runtime(conv)
@@ -3524,6 +3536,9 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
         if review_changed:
             await asyncio.to_thread(runtime.flush_events)
     events = await asyncio.to_thread(store.pending)
+    if not events and idle_source and runtime_state and cached_runtime is runtime:
+        await asyncio.to_thread(workflow_idle.remember, conv, runtime, store, _watch,
+                                idle_source, runtime_state, jobs)
     review_reserved = any(record.get('phase') == 'reviewing'
         for record in (runtime_state.get('scientific_owner_reviews') or {}).values())
     for event in order_events(events, runtime_state):
