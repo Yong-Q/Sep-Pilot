@@ -4095,7 +4095,7 @@ _SCHEMAS = {
         }, "required": ["next_action", "reason", "evidence_refs"]},
     },
     "propose_workflow_patch": {
-        "description": "Change executable DAG contracts, NOT node execution state. Identical upsert preserves existing failed/completed state; it cannot retry, restore, or mark complete. Restore archived results with revalidate_workflow_node_outputs(completed_job_id=...), verify prefinish with finish_workflow_node. Changed science/budgets require negotiation; plans are candidates, never mandatory commands.",
+        "description": "For a complete new DAG use initial_draft with base_version 0 to persist then compile it in one call. For an explicit user parameter edit use changes with continuation=apply_requested_edit. Change executable DAG contracts, NOT node execution state. Identical upsert preserves existing failed/completed state; it cannot retry, restore, or mark complete. Restore archived results with revalidate_workflow_node_outputs(completed_job_id=...), verify prefinish with finish_workflow_node. Changed science/budgets require negotiation; plans are candidates, never mandatory commands.",
         "schema": {"type": "object", "properties": {
             "base_version": {"type": "integer", "minimum": 0},
             "reason": {"type": "string", "minLength": 10},
@@ -4116,7 +4116,9 @@ _SCHEMAS = {
                     }, "required": ["agent", "tool", "arguments", "depends_on", "expected_outputs"]},
                 }, "required": ["operation", "step_id"],
             }},
-        }, "required": ["base_version", "reason"], "oneOf": [{"required":["changes"]},{"required":["draft_version"]}]},
+        }, "required": ["base_version", "reason"], "additionalProperties": False,
+            "oneOf": [{"required":["changes"]},{"required":["draft_version"]},{"required":["initial_draft"]}],
+            "dependencies": {"continuation": ["changes"]}},
     },
     "execute_workflow": {
         "description": "Main chat only: schedule the exact user-approved DAG. Independent nodes use isolated Sessions and global resource leases; no legacy-job redispatch.",
@@ -5027,6 +5029,14 @@ def _exec_generate_result_figures(p):
     return execute_context_report(p)
 
 _SCHEMAS['generate_result_figures'] = {'description': 'Generate scientific figures from completed owned source_steps using a real analyst at execution time. The analyst reads actual tables and Nature guidance, chooses design and writes Python code then runs the existing OS sandbox with bounded correction. The planner supplies only data dependencies/brief/new output_dir, never a guessed script or submit_job. Retain actual code, inputs, methods/units/uncertainty, manifests and pending visual review. No unsandboxed fallback or scientific recalculation.', 'schema': {'type': 'object', 'additionalProperties': False, 'properties': {'source_steps': {'type': 'array', 'minItems': 1, 'maxItems': 16, 'uniqueItems': True, 'items': {'type': 'string', 'minLength': 1}}, 'instructions': {'type': 'string', 'minLength': 1, 'maxLength': 8000}, 'title': {'type': 'string', 'maxLength': 500}, 'output_dir': {'type': 'string', 'minLength': 1}, 'backend': {'type': 'string', 'enum': ['python'], 'default': 'python'}}, 'required': ['source_steps', 'instructions', 'output_dir']}}
+
+# Keep both paths on exactly the same draft contract and validators.
+_patch_fields = _SCHEMAS['propose_workflow_patch']['schema']['properties']
+_patch_fields['initial_draft'] = copy.deepcopy(_SCHEMAS['record_workflow_draft']['schema'])
+_patch_fields['continuation'] = {
+    'type': 'string', 'enum': ['apply_requested_edit'],
+    'description': 'Apply only the exact authenticated parameter edit when ready, otherwise leave a proposal. Never approves a change of scope.',
+}
 
 _SCHEMAS['run_analysis_sandbox']={
     'description':'Run task-authored Python in the owned isolated sandbox with read-only source files and guidance. Code reads /inputs/<input_id>.csv, .json or .log according to the declared format and can inspect /inputs/audit.json and /inputs/guidance_index.json. Write each declared file directly as /output/<name>; choose format file for a report or arbitrary artifact, and CSV/JSON only when structured validation is requested; do not create /output/artifacts. The host atomically publishes each file as <output_dir>/artifacts/<name>, and the DAG expected_outputs must list those exact file paths. For a downstream scalar, declare a required typed property in the JSON output schema and bind the consumer argument with {step_id, output_index, json_pointer, value_type}; omit any duplicate literal value. The source, target tool schema and user scientific constraints are rechecked before dispatch. This is derived evidence, not scientific acceptance; preserve code, receipts and failures and never bypass sandbox isolation.',

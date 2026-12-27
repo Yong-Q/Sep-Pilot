@@ -1213,6 +1213,49 @@ class Session:
         self._checkpoint('workflow_draft_saved')
         return {'ok': True, **draft}
 
+    def _plan_from_model(self, base_version, reason, changes=None, *, draft_version=None,
+                         initial_draft=None, continuation=None):
+        """Combine explicit coordinator actions, keeping each durable gate in order."""
+        if initial_draft is None and continuation is None:
+            return self._propose_workflow_patch(base_version, reason, changes, draft_version=draft_version)
+
+        from .control_policy import require_user_control_source
+        from .watch_context import get_context
+        source = copy.deepcopy(self._control_source or {})
+        owner = get_context()
+        require_user_control_source(source, owner)
+        if not all((owner.get('username'), owner.get('conv_id'), source.get('turn_id'),
+                    self._current_line_id, self._on_checkpoint)):
+            raise PermissionError('combined planning requires an owned durable user session')
+
+        def current():
+            return (getattr(self.current_agent, 'name', '') == 'lead-orchestrator'
+                    and source == self._control_source and source.get('goal_version') == self.goal_contract.version
+                    and not self._interrupt_requested())
+
+        if not current() or self._pending_workflow_patch or self._awaiting_plan_approval:
+            raise ValueError('resolve the current proposal or superseded turn before combining actions')
+        if initial_draft is not None:
+            if (base_version != 0 or changes is not None or draft_version is not None
+                    or continuation is not None or self.goal_contract.approved_nodes
+                    or self.goal_contract.approved_plan_version):
+                raise ValueError('initial_draft requires a new workflow and base_version 0')
+            draft = self._record_workflow_draft(**initial_draft)
+            return self._propose_workflow_patch(0, reason, draft_version=draft['version'], control_valid=current)
+
+        if (continuation != 'apply_requested_edit' or not changes or draft_version is not None
+                or base_version < 1 or base_version != self.goal_contract.approved_plan_version):
+            raise ValueError('parameter continuation requires changes against the current approved version')
+        proposal = self._propose_workflow_patch(base_version, reason, changes, control_valid=current)
+        if (proposal.get('status') != 'ready_to_apply'
+                or not proposal['patch'].get('requested_parameter_edit')):
+            return proposal
+        version = proposal['patch']['new_version']
+        self._checkpoint('requested_edit_before_application')
+        if not current() or self._pending_workflow_patch is not proposal['patch']:
+            raise ValueError('requested edit was superseded before application')
+        return self._apply_workflow_patch(version, control_valid=current)
+
     def _propose_workflow_patch(self, base_version: int, reason: str, changes: List[Dict] | None = None,
                                 *, draft_version=None, control_valid=None):
         if draft_version is not None:
@@ -4233,7 +4276,7 @@ class Session:
             live_context += '\n[专业Agent交回的协商建议；尚未向用户发问/未批准]\n' + json.dumps(self.context['user_decision_proposal'], ensure_ascii=False, default=str)[:8000]
         if (agent.name == 'lead-orchestrator' and self._current_line_id and self._on_workflow_start
                 and not self.goal_contract.approved_nodes and self.goal_contract.execution_mode != 'read_only'):
-            system += '\n[EXECUTABLE WORKFLOW REQUIRED] 只读状态查询、日志检查、文件读取和schema查阅直接调用当前只读工具，无需创建DAG或审批。写文件、提交计算或执行多步骤科研前，必须先用record_workflow_draft持久化从输入/准备一直到验证、分析和用户最终交付物的完整DAG及completion_criteria，用一次propose_workflow_patch编译全部节点。missing_parameters仅列必须问用户的科学选择，查工具定义、接上游产物、检验结果属于系统职责。已知完整参数时用draft_version复用草案，省去重复描述。仅需对话答复时把验收与分析写入completion_criteria，文件交付按用户需求设置节点：每个节点包含agent/tool/完整arguments/depends_on/expected_outputs。禁止只编译第一步并称后续再追加。未知的运行期文件用目录/模式产物合同表达；不得用编号文本、旧式handoff或直接工具绕过。执行后只有真实故障或用户改变科学合同才产生版本化局部补丁。'
+            system += '\n[EXECUTABLE WORKFLOW REQUIRED] 只读状态查询、日志检查、文件读取和schema查阅直接调用当前只读工具，无需创建DAG或审批。写文件、提交计算或执行多步骤科研前，必须持久化从输入/准备一直到验证、分析和用户最终交付物的完整DAG及completion_criteria。当前用户已授权且参数齐备时首选一次propose_workflow_patch(base_version=0,initial_draft={nodes,completion_criteria},reason=...)，程序先保存再按版本编译。缺条件才用record_workflow_draft单独暂存。missing_parameters仅列必须问用户的科学选择，查工具定义、接上游产物、检验结果属于系统职责。已有完整草案时用draft_version复用草案，省去重复描述。仅需对话答复时把验收与分析写入completion_criteria，文件交付按用户需求设置节点：每个节点包含agent/tool/完整arguments/depends_on/expected_outputs。禁止只编译第一步并称后续再追加。未知的运行期文件用目录/模式产物合同表达；不得用编号文本、旧式handoff或直接工具绕过。执行后只有真实故障或用户改变科学合同才产生版本化局部补丁。'
         if agent.name == 'lead-orchestrator' and not self.goal_contract.approved_nodes:
             # Read the live registry once for the known draft. A separate model
             # round per get_tool_schema adds latency without new information.
@@ -4287,7 +4330,7 @@ class Session:
         system += '\n[ROLE CONTROL] 计算目录租约不阻塞只读诊断或主chat的正式调度控制。用户明确取消某个自有作业时使用cancel_watched_job，停止后继派发，核验调度器终态；request_sent不等于cancelled。主chat不是OS root，不能跨会话写入或绕锁改结果。monitor/supervisor只读查证和提建议，不直接取消、重提或改科学合同。'
         system += '\n[RESULT HANDOFF] worker_prefinish表示任务运行结束但尚未验收。优先把事件携带的当前DAG节点合同和validation_dossier交给负责该计算的专家一次判断：其中已有完整目录清单摘要、原生格式事实、确定性抽样、执行回执stdout/stderr和有限长度文件片段。验收只能读取该workflow_id/step_id/attempt_id/job_ids对应的执行器自有结果根目录和预期产物，禁止搜索、引用或混入其他节点、其他attempt、其他session或历史任务结果。parser verdict只是提示，不能代替专家结合任务合同、单位和文件语义得出结论；普通日志词语本身不构成失败。证据充分时直接用dossier的evidence_call_id调用finish_workflow_node，不得逐层inspect_path或重复读取目录；只有dossier为invalid或缺少作出科学判断所需内容时才在该节点结果根目录内做一次针对性补查。所有批量计算都记录attempted/succeeded/failed实际数量，失败项保留证据，下游只接收成功产物。验收比例或数量优先来自当前用户要求或已批准任务合同；未明确时采用通用的60%成功率门槛，不得把某次任务的具体目标数量硬编码成全局规则。非关键参数缺失自行补默认值；个例输入失败保留记录并继续；系统性参数错误先修参数并仅重算失败项；方法不适用时自动切换可用后备方法。低于验收门槛时必须自主恢复，不得直接中断让用户处理；只有科学条件或方法边界确实不清楚时才询问。用户明确要求strict时才要求完整数量。结构生成例外：n_structures本身表示成功写出的结构数，仍按该成功目标生成。生成器分组CIF与输出匹配不符时用revalidate_workflow_node_outputs修合同，不能重跑完成的作业，不能用cDFT专属CSV恢复入口验证生成日志。若已停止的重复尝试覆盖了节点状态，可传completed_job_id恢复原自有已完成作业的历史验收合同；程序冻结原始文件集合，不纳入重复尝试的额外文件。查证通过后finish_workflow_node引用实际evidence_call_ids结束节点，依赖队列自动继续；task_line_update显示完成不能替代真实节点验收。已有科学合同完全不变时，主模型可选择execute_workflow恢复原计划，普通对话版本变化无需重新询问科学条件。向用户只说结构生成/正在检查/准备下一步，不要求用户提供工具或版本术语。'
         system += '\n[RUNTIME RECOVERY] worker_recovery_ready事件给出已验证的恢复能力时，先读取lifecycle_state确认当前失败节点和直接上游result_paths，再调用事件recovery.tool指定的工具；verify_changed_executor必须使用当前原生inspection与loaded executor收据，不以历史失败堆栈断言新执行器仍失败，不凭旧修复建议重复改源码。历史错误保留为诊断来源，不能冒充当前验证。不要用execute_workflow重复旧参数，不要为内部派生值询问用户。worker_failed中的runtime_input_repair可作为同一机制的兼容提示。'
-        system += '\n[CONTROL RESPONSIBILITY] 主chat依据真实用户回合、历史问题和决策原文理解意图，选择具体操作；不输出授权分类bool，不依赖限定词。询问能力、描述错误、引用他人命令不等于要求执行；意图不明时request_user_decision，明确后直接控制，不重复协商。待定编排补丁由你理解用户回答后调用apply_workflow_patch(plan_version)，应用成功会激活执行器；不要先execute尚未应用的版本。程序仅查证来源、归属、权限、状态和回执。reconcile_watched_job仅绑定未决派发身份，不能取消/解锁；取消请求call_id不是诊断证据。编排/工具能力以当前get_tool_schema为准。'
+        system += '\n[CONTROL RESPONSIBILITY] 主chat依据真实用户回合、历史问题和决策原文理解意图，选择具体操作；不输出授权分类bool，不依赖限定词。询问能力、描述错误、引用他人命令不等于要求执行；意图不明时request_user_decision，明确后直接控制，不重复协商。用户明确要求立即修改未启动节点的参数时，优先在propose_workflow_patch里同时指定continuation="apply_requested_edit"，仅精确匹配时才应用，先看回执，已应用勿重放。待定编排补丁由你理解用户回答后调用apply_workflow_patch(plan_version)，应用成功会激活执行器；不要先execute尚未应用的版本。程序仅查证来源、归属、权限、状态和回执。reconcile_watched_job仅绑定未决派发身份，不能取消/解锁；取消请求call_id不是诊断证据。编排/工具能力以当前get_tool_schema为准。'
         system += '\n[USER INTERACTION] 向用户默认提供简明节点/执行者/依赖/状态及具体变更摘要，不粘贴整个编排JSON要求用户读代码。完整JSON仅在用户明确请求或高级详情中呈现。换节点说明是否更新原job、是否需要确认、失败实际原因；不把内部守卫失败转成用户手动shell责任。'
         # Shared blackboard: every agent sees the same structured workflow
         # state, while private exploratory memory remains partitioned per agent.
@@ -5913,7 +5956,7 @@ class Session:
                     'prepare_retry': self._prepare_retry, 'recovery_state': self._recovery_state,
                     'accept_recovered_result': self._accept_recovered_result,
                     'lifecycle_state': self._lifecycle_state,
-                    'propose_workflow_patch': self._propose_workflow_patch,
+                    'propose_workflow_patch': self._plan_from_model,
                     'apply_workflow_patch': self._apply_workflow_patch,
                     'discard_workflow_patch': self._discard_workflow_patch,
                     'request_user_decision': self._request_user_decision,

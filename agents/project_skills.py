@@ -265,10 +265,14 @@ def project(session, agent, runtime):
             and not session.context.get('workflow_draft') and session.goal_contract.execution_mode == 'workflow'):
         # Supply one unambiguous native definition per matched area. A dedicated
         # schema call remains available for optional or larger interfaces.
-        remaining = 6000
+        remaining = 8192
         exposed = agent.function_map()
         for card in cards:
             if card['id'] in {'jobs', 'workflow-recovery', 'parallel-task-executor'}:
+                continue
+            # Broad analysis matches do not identify a particular simulator.
+            # Prefer specific tools selected by a domain or output skill.
+            if card['id'] == 'analysis' and len(cards) > 1:
                 continue
             for name in card['tools']:
                 if name in exposed or any(s['name'] == name for s in schemas):

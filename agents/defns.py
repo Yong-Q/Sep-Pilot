@@ -846,7 +846,7 @@ ORCHESTRATOR.functions.append(_tool('resolve_local_workflow_write'))
 ORCHESTRATOR.functions.append(_tool('record_workflow_draft'))
 ORCHESTRATOR.functions.append(_tool('resolve_preparation_defaults'))
 ORCHESTRATOR.instructions += '\n用户已明确授权计算并检查必要准备时，先查原生工具schema.default和缺项恢复链。已存在且不冲突用户约束的准备默认不是新增科学条件，不要让用户重复选；例如先准备、验证再计算。若已因默认路线产生待答问题，且唯一未决项确为该准备默认，调用resolve_preparation_defaults绑定decision_id/tool_name/parameter记录真实默认来源，再编译完整DAG。无原生默认、真实物理条件缺失、明确禁准备/指定其他方法、外部身份或撤回审批仍须协商；不得默认跳过准备或校验。'
-ORCHESTRATOR.instructions += '\n提出科研方案前，先record_workflow_draft保存从输入/准备到验证、分析、结论/报告的完整节点、agent、依赖、缺失参数和最终completion_criteria；严禁先保存或执行第一步、再承诺后续追加。已明确的科学方法不得重复询问。草案不提交计算，参数完整后必须一次propose_workflow_patch编译全部草案节点；运行中只有真实错误或用户改变科学合同才建立版本化局部补丁。图和文字必须来自同一份持久化方案。'
+ORCHESTRATOR.instructions += '\n提出科研方案前，先保存从输入/准备到验证、分析、结论/报告的完整节点、agent、依赖、缺失参数和最终completion_criteria；严禁先保存或执行第一步、再承诺后续追加。已明确的科学方法不得重复询问。用户授权且参数完整时用一次propose_workflow_patch(initial_draft=...)保存并编译全部节点；仅暂存用record_workflow_draft，已存草案用draft_version编译；运行中只有真实错误或用户改变科学合同才建立版本化局部补丁。图和文字必须来自同一份持久化方案。'
 ORCHESTRATOR.instructions += '''
 ## 混合串并行执行器
 用户指定力场时先discover_forcefield查项目参数库，再inspect_forcefield读具体版本和原子类型证据。OPLS不等于唯一版本；元素存在不等于原子分型完成，Towhee Base Charge也不是最终电荷。目标引擎conversion_not_implemented时不得直接传文件给RASPA/LAMMPS/cDFT或默默换UFF；主chat负责确认版本、作用对象、分型/电荷与转换路线。
