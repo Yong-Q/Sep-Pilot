@@ -1315,6 +1315,16 @@ async def process_query(request: QueryRequest, username: str = Depends(_get_user
                 done=False,
                 conv_id=conv.conv_id,
             )
+        from agents.csv_export_edit import requests_additional_csv
+        runtime = _workflow_runtimes.get((username, conv.conv_id))
+        if (runtime is not None and not getattr(conv, 'queued_redirect_uid', None)
+                and requests_additional_csv(request.query)):
+            # Queue an additive request without invoking the interrupt path,
+            # which pauses the graph and revokes running sandbox leases.
+            await _reserve_redirect(conv, username, request.query, new_uid, request.client_turn_id)
+            return QueryResponse(answer="已收到追加 CSV 的要求，当前工作流继续执行。",
+                agent_name="orchestrator", status="Queued", uid=new_uid,
+                client_turn_id=request.client_turn_id, done=False, conv_id=conv.conv_id)
         raise HTTPException(status_code=429, detail="这个对话正在处理中，请稍等")
 
     # 非处理中：清掉任何残留的冻结标志——用户发的新消息就是续写/新委派，
@@ -1348,6 +1358,8 @@ async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: 
     user = session_manager.get_user(username)
     conv = user.get_conversation(conv_id) if user else None
     lock = _get_conv_lock(username, conv_id)
+    from agents.csv_export_edit import requests_additional_csv
+    waits_for_export = requests_additional_csv(query)
     polls = 0
     while conv is not None and conv.current_uid == uid:
         if conv.interrupt_requested or (hasattr(conv, 'queued_redirect_uid') and conv.queued_redirect_uid != uid):
@@ -1358,7 +1370,12 @@ async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: 
             return
         if lock.acquire(blocking=False):
             lock.release()
-            break
+            runtime = _workflow_runtimes.get((username, conv_id)) if waits_for_export else None
+            state = await asyncio.to_thread(runtime.snapshot) if runtime is not None else {}
+            if not any(node.get('status') == 'running'
+                       and (node.get('contract') or {}).get('tool') == 'run_analysis_sandbox'
+                       for node in (state.get('nodes') or {}).values()):
+                break
         polls += 1
         if polls == 240:
             conv.current_status = "当前工具仍在运行，已排队的新要求会在工具退出后处理。"
@@ -1369,6 +1386,7 @@ async def _run_after_current_turn(username: str, conv_id: str, query: str, uid: 
     # Old thread exited — run the redirect as a normal turn (is_processing is
     # already held True by the queue path; run_agent_background keeps it True).
     if (user.get_conversation(conv_id) is not conv or conv.queued_redirect != query
+            or conv.current_uid != uid or conv.interrupt_requested
             or getattr(conv, 'queued_redirect_uid', uid) != uid):
         return
     _clear_redirect(conv)
@@ -1518,6 +1536,7 @@ async def _acquire_conversation_lease(lock, timeout=60):
 async def _review_answer_delivery(conv, event):
     """Bounded independent read-only review, completed before final publication."""
     actor, uid = conv.session, conv.current_uid
+    deadline = time.monotonic() + 70
     def observe():
         from agents.watch_context import set_context, clear_context
         from agents.session import Session
@@ -1528,14 +1547,16 @@ async def _review_answer_delivery(conv, event):
         try:
             # Never share the lifecycle observer's mutable messages/checkpoint.
             reviewer = Session(config=actor.config, registry=actor.registry)
-            reviewer.client = reviewer.client.with_options(timeout=60, max_retries=0)
+            reviewer.client = reviewer.client.with_options(timeout=25, max_retries=0)
+            reviewer._codex_call_timeout = 25
             reviewer.goal_contract = GoalContract.from_dict(actor.goal_contract.to_dict())
             reviewer._current_line_id = actor._current_line_id
             reviewer._runtime_snapshot = getattr(actor, '_runtime_snapshot', None)
             reviewer._evidence_root = actor._evidence_root
             reviewer._chain_state_is_primary = False
             reviewer._on_interrupt_requested = lambda: (conv.session is not actor
-                or conv.current_uid != uid or conv.interrupt_requested)
+                or conv.current_uid != uid or conv.interrupt_requested
+                or time.monotonic() >= deadline)
             identity = digest([uid, event.get('event_id'), event.get('payload',{}).get('answer')])
             path = Path(actor._evidence_root) / ('answer-review-' + identity + '.checkpoint.json')
             def checkpoint(state, reason):

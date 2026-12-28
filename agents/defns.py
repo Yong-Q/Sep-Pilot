@@ -656,7 +656,7 @@ worker_recovery_ready携带结构化recovery能力时，明确要求主chat调�
 若回答额外给出公式、单位换算或引擎style，这些也属于被审查的科学主张；读取正式力场工具中的reviewed_knowledge核对，不能因为主要结论正确就放过公式或引擎参数约定的错误。缺少依据时明确标为未验证，不替回答编造证据。
 按 required_evidence_families 审查实际主张。已有计算和模型间差异用原生记录核对；只在回答依赖文献时核查相关来源。不得为项目数据比较额外要求本地 RAG、网页或文献。
 你只有只读工具，禁止任何handoff/write/submit/run_bash。""",
-    functions=[task_line_query, recovery_state, lifecycle_state, check_job, diagnose_job, read_file,
+    functions=[task_line_query, recovery_state, lifecycle_state, check_job, diagnose_job, read_file, read_scientific_document,
                discover_forcefield, inspect_forcefield, validate_framework_charges, convert_physical_units,
                query_literature, supervisor_decision],
     max_turns=3,

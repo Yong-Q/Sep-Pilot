@@ -652,6 +652,41 @@ def test_initial_direct_execution_compiles_real_nodes_without_extra_user_pause(t
     assert not s._check_taskline_dependencies('run_cdft', calc['arguments'])[0]
 
 
+def test_direct_sandbox_report_preserves_gas_scope_without_extra_approval(tmp_path, monkeypatch):
+    from agents.watch_context import clear_context, set_context
+
+    store = TaskLineStore(str(tmp_path / 'lines.json'))
+    store.begin_line('report', username='u', conv_id='c')
+    monkeypatch.setattr('agents.task_line.get_store', lambda: store)
+    session = Session(config=AgentConfig(api_key='test', project_root=tmp_path))
+    session.current_agent = ORCHESTRATOR
+    session._current_line_id = 'report'
+    session.goal_contract = GoalContract.from_user_message('直接执行。用已有 COF 数据对比乙烯、乙烷吸附，交付 PDF。')
+    root = tmp_path / 'runs/u/c'
+    root.mkdir(parents=True)
+    (root / 'inputs.csv').write_text('gas,uptake\nC2H6,1.3\n')
+    node = {
+        'agent': 'communicator', 'tool': 'run_analysis_sandbox', 'depends_on': [],
+        'arguments': {'script': "import csv", 'input_files': [
+            {'path': str(root / 'inputs.csv'), 'input_id': 'data', 'format': 'csv'}],
+            'output_dir': str(root / 'analysis'), 'network_access': False,
+            'declared_outputs': [{'name': 'report.pdf', 'format': 'file'}]},
+        'expected_outputs': [str(root / 'analysis/artifacts/report.pdf')],
+    }
+    set_context('u', 'c')
+    try:
+        session._record_workflow_draft([{'step_id': 'report', 'description': 'Compare uptake',
+            'agent': 'communicator', 'tool': 'run_analysis_sandbox',
+            'depends_on': [], 'missing_parameters': []}], completion_criteria='A PDF comparing both gases')
+        proposal = session._propose_workflow_patch(0, 'Compare supplied uptake results',
+            [{'operation': 'upsert', 'step_id': 'report', 'node': node}])
+        assert proposal['applied']
+        assert not session._waiting_for_user_input
+        assert session.goal_contract.gases == ['C2H4', 'C2H6']
+    finally:
+        clear_context()
+
+
 def test_initial_dag_compiles_defaults_and_serial_inputs_before_activation(tmp_path, monkeypatch):
     store = TaskLineStore(str(tmp_path / 'lines.json'))
     store.begin_line('c1', username='u', conv_id='c1')

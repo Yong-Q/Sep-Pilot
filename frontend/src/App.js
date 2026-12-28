@@ -1418,11 +1418,12 @@ export default function App() {
     fetch(API + '/conversations/' + id + '/switch', { method: 'POST', headers: authHeaders() }).catch(() => {});
   };
 
+  const canQueueCsv = !queuedRedirect && /(?:另外|额外|再|追加|补充)(?:给我|导出|生成|输出|提供|交付)?\s*(?:一份|一个)?\s*CSV\b|\b(?:add|also (?:export|provide|deliver|include))\s+(?:an?\s+)?CSV\b/i.test(input);
   const doSend = async () => {
     const text = input.trim();
     // 中断(freeze)后允许立即发消息作为重定向：processing 仍为 true 时不阻塞，
     // 后端会把这条消息排队到当前轮停止后执行（不再 429）。
-    if (!text || (processing && !interruptRequested) || !convId) return;
+    if (!text || (processing && !interruptRequested && !canQueueCsv) || !convId) return;
     const owner = user, id = convId;
     const authEpoch = authEpochRef.current.epoch;
     const sameOwner = () => authEpochRef.current.owner === owner && authEpochRef.current.epoch === authEpoch;
@@ -1635,7 +1636,7 @@ export default function App() {
             <textarea rows={1} placeholder={queuedRedirect ? '（你的消息已排队，当前轮结束后自动执行）' : (interruptRequested ? '已中断——直接输入新消息，当前轮停止后立即执行...' : '描述你的研究需求...')} value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } }}
-              disabled={processing && !interruptRequested} />
+              disabled={Boolean(queuedRedirect)} />
             {processing ? (
               <button className="interrupt-btn" onClick={() => {
                 // 一键冻结（无弹窗，不打断操作流）：agent 立即停止本轮思考与
@@ -1649,8 +1650,8 @@ export default function App() {
                 ⛔ 中断
               </button>
             ) : null}
-            <button className="send-btn" onClick={doSend} disabled={(processing && !interruptRequested) || !input.trim() || !convId}>
-              {queuedRedirect ? '⏳ 已排队' : (interruptRequested ? '继续' : (processing ? '处理中...' : '发送'))}
+            <button className="send-btn" onClick={doSend} disabled={(processing && !interruptRequested && !canQueueCsv) || !input.trim() || !convId}>
+              {queuedRedirect ? '⏳ 已排队' : (interruptRequested ? '继续' : (processing && !canQueueCsv ? '处理中...' : '发送'))}
             </button>
           </div>
         </div>

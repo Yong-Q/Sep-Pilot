@@ -17,6 +17,55 @@ _ALIASES = {"扩散比": "diffusion_ratio", "吸附比": "adsorption_ratio", "�
             "名称": "name", "调和平均数": "harmonic_mean", "调和平均值": "harmonic_mean"}
 
 
+def requests_additional_csv(text):
+    """Recognize a positive request to append a CSV deliverable."""
+    if not isinstance(text, str) or len(text) > 2048:
+        return False
+    if re.search(r'暂停|等确认|先确认|不要|禁止|取消|是否|能否|\?|？|'
+                 r'\b(?:wait|pause|cancel|do not|instead|could|if)\b', text, re.I):
+        return False
+    return bool(re.search(
+        r'(?:另外|额外|再|追加|补充)(?:给我|导出|生成|输出|提供|交付)?\s*(?:一份|一个)?\s*CSV\b'
+        r'|\b(?:add|also (?:export|provide|deliver|include))\s+(?:an?\s+)?CSV\b', text, re.I))
+
+
+def additional_csv_patch(existing, changes, goal, runtime, message):
+    """Append an offline leaf over the same approved inputs and a fresh output."""
+    from pathlib import Path
+
+    if (not requests_additional_csv(message) or not goal.execution_authorized
+            or goal.execution_mode != 'workflow' or runtime.get('user_paused') or len(changes) != 1):
+        return None
+    change = changes[0]
+    node = change.get('node') or {}
+    args = node.get('arguments') or {}
+    if (change.get('operation') != 'upsert' or node.get('tool') != 'run_analysis_sandbox'
+            or args.get('network_access') is not False or node.get('input_bindings')
+            or node.get('resource_locks') or any(n['step_id'] == change.get('step_id') for n in existing)):
+        return None
+    outputs = args.get('declared_outputs') or []
+    inputs = args.get('input_files') or []
+    directory = Path(args.get('output_dir') or '')
+    if (not inputs or len(outputs) != 1 or outputs[0].get('format') != 'csv'
+            or not str(outputs[0].get('name', '')).lower().endswith('.csv')
+            or not directory.is_absolute() or directory.exists()
+            or node.get('expected_outputs') != [str(directory / 'artifacts' / outputs[0]['name'])]):
+        return None
+    approved = {n['step_id']: n for n in goal.approved_nodes}
+    old_nodes = runtime.get('nodes') or {}
+    for prior in existing:
+        key = prior['step_id']
+        native = old_nodes.get(key) or {}
+        if (prior.get('tool') != 'run_analysis_sandbox' or key not in approved
+                or execution_contract(prior) != execution_contract(approved[key])
+                or native.get('status') != 'succeeded' or not native.get('token')
+                or (prior.get('arguments') or {}).get('input_files') != inputs
+                or node.get('depends_on', []) not in ([], [key])):
+            continue
+        return {'source_step': key, 'source_token': native.get('token')}
+    return None
+
+
 def _requested_order(text, columns):
     if (not isinstance(text, str) or not 0 < len(text) <= 2048
             or not re.search(r"CSV|导出|export", text, re.I)

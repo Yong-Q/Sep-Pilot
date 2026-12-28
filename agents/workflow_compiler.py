@@ -444,7 +444,7 @@ _BINDABLE_INPUT_ARGUMENTS = frozenset({
     "cif", "cif_path", "cif_dir", "input_path", "data_csv",
     "trajectory_path", "model_dir",
 })
-_READ_PATH_TOOLS = frozenset({"read_file", "inspect_path", "grep_search"})
+_READ_PATH_TOOLS = frozenset({"read_file", "read_scientific_document", "inspect_path", "grep_search"})
 
 
 def _expects_directory(target, consumer_tool, arguments):

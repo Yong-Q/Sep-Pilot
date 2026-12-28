@@ -5,6 +5,7 @@ import pytest
 
 from agents.goal_contract import GoalContract
 from agents.requested_parameters import requested_parameter_patch
+from agents.csv_export_edit import additional_csv_patch
 
 SCRIPT = """import csv
 rows = []
@@ -17,6 +18,25 @@ with open('/output/data.csv', 'w') as target:
     writer.writerows(rows)
 """
 REQUEST = "只修改 CSV 导出，按 amount 降序，保留前 2 条，请直接继续。"
+
+
+def test_append_csv_uses_completed_source_without_replacing_report(tmp_path):
+    original, change, goal = example()
+    original['step_id'] = 'pdf'
+    goal.approved_nodes = [copy.deepcopy(original)]
+    runtime = {'nodes': {'pdf': {'status': 'succeeded', 'token': 'original'}}}
+    args = change['node']['arguments']
+    args['output_dir'] = str(tmp_path / 'export')
+    change['node']['expected_outputs'] = [str(tmp_path / 'export/artifacts/data.csv')]
+    change['node']['depends_on'] = ['pdf']
+    text = '请另外给我一份 CSV。保留原 PDF，直接执行。'
+    assert additional_csv_patch([original], [change], goal, runtime, text) == {
+        'source_step': 'pdf', 'source_token': 'original'}
+    runtime['nodes']['pdf']['status'] = 'running'
+    assert additional_csv_patch([original], [change], goal, runtime, text) is None
+    runtime['nodes']['pdf']['status'] = 'succeeded'
+    args['network_access'] = True
+    assert additional_csv_patch([original], [change], goal, runtime, text) is None
 
 
 def example():
