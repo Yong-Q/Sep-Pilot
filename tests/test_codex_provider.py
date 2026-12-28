@@ -209,18 +209,23 @@ def test_slow_reader_remains_interruptible_before_stdin_read(tmp_path):
     assert time.monotonic() - started < 3
 
 
-def test_private_plot_schema_preserves_python_and_math_without_nested_json(monkeypatch):
+@pytest.mark.parametrize('stage', ['plot', 'correction'])
+def test_private_code_schema_preserves_python_without_nested_json(monkeypatch, stage):
     from agents.figure_authoring import PLOT_SCHEMA
+    from agents.sandbox_self_correction import CORRECTION_SCHEMA
     from agents.codex_provider import _plot_response_schema
-    tool = {'name': 'return_report_stage_data', 'input_schema': PLOT_SCHEMA}
+    tool = {'name': 'return_report_stage_data',
+            'input_schema': PLOT_SCHEMA if stage == 'plot' else CORRECTION_SCHEMA}
     choice = {'type': 'tool', 'name': tool['name']}
     payload = {'plot': {'script': 'label = r"$\\mathrm{C_2H_4}$"\nprint(label)',
                         'input_ids': ['T1'], 'rationale': 'paired data', 'limitations': []}}
+    if stage == 'correction':
+        payload = {'correction': {'script': payload['plot']['script']}}
 
     def invoke(command, **kwargs):
         root = kwargs['cwd']
         schema = json.loads((root / 'reply.schema.json').read_text())
-        assert set(schema['properties']) == {'plot'}
+        assert set(schema['properties']) == {stage}
         assert 'arguments_json' not in kwargs['input']
         (root / 'answer.json').write_text(json.dumps(payload))
         return subprocess.CompletedProcess(command, 0, '', '')

@@ -197,20 +197,71 @@ def scientific_constraints(text: str) -> Dict[str, Any]:
 
 _DIRECT_EXECUTE = (
     "直接开始执行", "直接开始", "直接执行", "立即执行", "开始执行",
-    "不用确认", "无需确认", "按此执行", "execute now", "start now",
+    "不用确认", "无需确认", "按此执行",
 )
 
 _ACTION_VERBS = r'分析|计算|模擬|模拟|运行|执行|启动|处理|生成|绘图|绘制|训练|预测|提取|收集|整理|筛选|做|跑'
 _CONDITIONAL = re.compile(r'如果|假如|若(?!干)|除非|一旦|(?:等|待).{0,16}(?:确认|批准|同意|准备|完成)|\b(?:if|unless|once|until|when)\b', re.I)
 
 
+# File names in a user request (e.g. gcmc_agent/reports) describe where
+# data live, not work phases. Keep punctuation at the end of a path.
+_LOCATION = re.compile(
+    r'https?://\S+|(?<![a-z0-9_/])'
+    # Only infer a bare relative path when it ends in a filename. A slash
+    # between method names or gases (GCMC/MD, CO2/N2) is not a directory.
+    r'(?:[a-z]:[\\/]|~?/|\.\.?/|[a-z0-9_.-]+[/\\](?=[^\s,;!?，；。！？]*\.[a-z0-9]{1,10}(?![a-z0-9_/])))'
+    r'[^\s,;!?，；。！？"‘’“”\x27]*', re.I)
+_QUOTED = re.compile(
+    r'```.*?```|`[^`\n]+`|‘[^’]*’|[“「『][^”」』]*[”」』]|"[^"\n]*"|(?<!\w)\x27[^\x27\n]*\x27(?!\w)', re.S)
+_ENGLISH_HOLD = re.compile(
+    r'\b(?:(?:ask|check with|wait for)\s+me\s+(?:before|first|to\s+(?:approve|confirm))'
+    r'|(?:ask|check with|wait for|require|obtain|seek)\s+[^.!?;\n]{0,32}\b(?:approval|permission|confirmation|consent)\b'
+    r'|(?:only\s+)?(?:after|until|once|before)\s+(?:(?:i|we|you)\s+)?(?:confirm|approv|permission|consent)\w*'
+    r'|(?:not|never)\s+(?:authorized|approved)|(?:plan|draft)\s+only|dry[ -]run)\b', re.I)
+_ENGLISH_ACTION = re.compile(
+    r'\b(?:(?:directly|immediately)\s+(?:analy[sz]e|calculate|compute|simulate|run|execute|perform|process|train|predict|plot)'
+    r'|(?:run|start|execute|submit|launch|perform)'
+    r'(?:\s+(?:the|these|those|both|all|my|our|this|that))?'
+    r'(?:\s+(?:requested|pending|planned|remaining|two|batch|gcmc|cdft|md|zeo\+\+))?'
+    r'(?:\s+(?:calculations?|simulations?|jobs?|analysis|analyses|workflow|tasks?|pipeline|runs?|training|tests?|it|them))?'
+    r'\s+(?:now|immediately))\b', re.I)
+
+
+def _without_locations(text):
+    return _LOCATION.sub(lambda m: ' ' + ('.' if m[0].endswith('.') else ''), text)
+
+
+def _multi_step_request(text):
+    low = _without_locations(text).lower()
+    phases = sum(any(k in low for k in group) for group in (
+        ("生成", "构建", "准备", "generate"),
+        ("电荷", "pacman", "pacmof", "charge"),
+        ("计算", "模拟", "gcmc", "cdft", "henry", "vasp"),
+        ("分析", "排序", "选择性", "报告", "analy", "report"),
+    ))
+    return phases >= 2 or any(k in low for k in ("完整流程", "工作流", "依次", "然后", "多步骤", "pipeline"))
+
+
 def _authority_text(text):
-    value=_execution_scope_text(str(text or ''))
-    value=re.sub(r'```.*?```|`[^`\n]+`|‘[^’]*’|[“「『][^”」』]*[”」』]|"[^"\n]*"', ' ',value,flags=re.S)
-    return re.sub(r'https?://\S+|(?:\./|\.\./)[^\s]+|(?<![A-Za-z0-9])/(?:[^/\s]+/)+[^\s]*',' ',value).lower()
+    value = _without_locations(_QUOTED.sub(' ', _execution_scope_text(str(text or '')))).lower()
+    return re.sub(r"\b(?:do not|don['’]t|no need to)\s+ask\s+(?:me\s+)?(?:for\s+)?(?:confirmation|approval|permission)\b",
+                  ' ', value)
+
+
+def _english_command(text, start):
+    # Do not treat an example, question, or conditional as an imperative.
+    before = re.split(r'[。；;!?！？]|\.(?=\s|$)', text[:start])[-1]
+    after = re.split(r'[。；;!！]|\.(?=\s|$)', text[start:])[0]
+    if not re.fullmatch(r'\s*(?:please[,\s]+)?', before, re.I):
+        return False
+    return not (_ENGLISH_HOLD.search(text) or _CONDITIONAL.search(after) or re.search(
+        r'[?？]|\b(?:after|provided|assuming|not|instead|except)\b', after, re.I))
 
 
 def _authority_match_allowed(text,start):
+    if _ENGLISH_ACTION.match(text, start):
+        return _english_command(text, start)
     sentence=re.split(r'[。；;!?！？\n]',text[:start])[-1]
     clause=re.split(r'[，,]',sentence)[-1]
     if _CONDITIONAL.search(sentence):return False
@@ -226,13 +277,18 @@ def _natural_action_matches(text):
         r'实际做出来(?=\s*(?:[，,。；;!！\n]|$))',
         r'(?:直接|立即|马上|即刻|立刻|现在就)\s*(?:开始)?(?:'+_ACTION_VERBS+r')',
         r'(?:直接|立即|马上|现在就)\s*(?:对|针对|把|将)[^。；;!?！？\n]{1,2048}?(?:'+_ACTION_VERBS+r')',
-        r'\b(?:directly|immediately)\s+(?:analy[sz]e|calculate|compute|simulate|run|execute|perform|process|train|predict|plot)\b',
+        _ENGLISH_ACTION.pattern,
     )
     return [match for pattern in patterns for match in re.finditer(pattern,text,re.I)]
 
 
 def _deferred_action_request(text):
     value=_authority_text(text)
+    if _ENGLISH_HOLD.search(value):
+        return True
+    if _ENGLISH_ACTION.search(_without_locations(text)) and not any(
+            _english_command(value, m.start()) for m in _ENGLISH_ACTION.finditer(value)):
+        return True
     matches=_natural_action_matches(value)+[match for phrase in _DIRECT_EXECUTE for match in re.finditer(re.escape(phrase),value)]
     return bool(matches)and not any(_authority_match_allowed(value,match.start())for match in matches)and any(
         _CONDITIONAL.search(re.split(r'[。；;!?！？\n]',value[:match.start()])[-1])for match in matches)
@@ -245,7 +301,7 @@ def explicitly_authorizes_execution(text: str) -> bool:
     protected conditions remain typed elsewhere in the goal contract.
     """
     low = _authority_text(text)
-    if prohibits_submission(text):return False
+    if prohibits_submission(text) or _ENGLISH_HOLD.search(low):return False
     matches=_natural_action_matches(low)+[match for phrase in _DIRECT_EXECUTE for match in re.finditer(re.escape(phrase),low)]
     if any(_authority_match_allowed(low,match.start())for match in matches):
         return True
@@ -309,8 +365,12 @@ def scope_preserving_status_review(text,approved_nodes):
 
 _APPROVAL_WORDS = (
     "确认执行", "确认，执行", "确认，跑吧", "确认开始", "同意方案",
-    "按方案执行", "可以开始", "approved", "approve", "go ahead",
+    "按方案执行", "可以开始",
 )
+
+_ENGLISH_APPROVAL = re.compile(
+    r'(?:yes[,\s]+)?(?:please\s+)?(?:(?:i\s+)?approve(?:d)?(?:\s+(?:the|this|proposed|complete|current|plan|workflow|execution|it))*'
+    r'|go\s+ahead(?:\s+and\s+(?:run|execute|proceed))?)[.!。！\s]*', re.I)
 
 _CHANGE_WORDS = (
     "改用", "改成", "改为", "改算", "换成", "换用", "切换", "替换", "不要", "停止", "取消",
@@ -365,8 +425,7 @@ def extract_negated_gases(text: str) -> Set[str]:
 def extract_method(text: str) -> str:
     # Filesystem provenance is not a scientific method declaration.
     # Compatibility parser only; real execution uses typed tool/node contracts.
-    raw=str(text or '')
-    raw=re.sub(r'(?:\./|\.\./)[^\s\"\'<>]+|(?<![A-Za-z0-9])/(?:[^/\s\"\'<>]+/)+[^\s\"\'<>]*',' ',raw)
+    raw=_without_locations(str(text or ''))
     # Excluding an algorithm is not selecting it. Keep positive later clauses.
     raw=re.sub(r'(?:不要|不用|不采用|不使用|不是|并非|而非)\s*(?:直接|用|使用|采用|改用)?\s*(?:gcmc|md|cdfT|henry|vasp|dft)(?![A-Za-z0-9_])',' ',raw,flags=re.I)
     low = f" {raw.lower()} "
@@ -550,18 +609,9 @@ class GoalContract:
     @classmethod
     def from_user_message(cls, message: str) -> "GoalContract":
         text = str(message or "").strip()
-        low = text.lower()
-        phases = sum(bool(any(k in low for k in group)) for group in (
-            ("生成", "构建", "准备", "generate"),
-            ("电荷", "pacman", "pacmof", "charge"),
-            ("计算", "模拟", "gcmc", "cdft", "henry", "vasp"),
-            ("分析", "排序", "选择性", "报告", "analy", "report"),
-        ))
         readonly = is_readonly_request(text)
         prepare_only = prohibits_submission(text) and not readonly
-        requires_approval = not (readonly or prepare_only) and (phases >= 2 or any(
-            k in low for k in ("完整流程", "工作流", "依次", "然后", "多步骤", "pipeline")
-        ))
+        requires_approval = not (readonly or prepare_only) and _multi_step_request(text)
         direct = explicitly_authorizes_execution(text)
         requires_approval = requires_approval or _deferred_action_request(text) or _separate_components(text)
         return cls(
@@ -584,7 +634,7 @@ class GoalContract:
             return False
 
         low = text.lower()
-        is_approval = any(k in low for k in _APPROVAL_WORDS)
+        is_approval = bool(_ENGLISH_APPROVAL.fullmatch(text)) or any(k in low for k in _APPROVAL_WORDS)
         is_direct = explicitly_authorizes_execution(text)
         deferred_action = _deferred_action_request(text)
         explicit_change = any(k in low for k in _CHANGE_WORDS)
@@ -592,15 +642,7 @@ class GoalContract:
             "计算", "模拟", "筛选", "分析", "生成", "构建", "查找", "调研",
             "calculate", "simulate", "screen", "analyze", "generate",
         ))
-        phases = sum(bool(any(k in low for k in group)) for group in (
-            ("生成", "构建", "准备", "generate"),
-            ("电荷", "pacman", "pacmof", "charge"),
-            ("计算", "模拟", "gcmc", "cdft", "henry", "vasp"),
-            ("分析", "排序", "选择性", "报告", "analy", "report"),
-        ))
-        multi_step = phases >= 2 or any(
-            k in low for k in ("完整流程", "工作流", "依次", "然后", "多步骤", "pipeline")
-        )
+        multi_step = _multi_step_request(text)
         negated_gases = extract_negated_gases(text)
         new_gases = extract_gases(text) - negated_gases
         new_method = extract_method(text)

@@ -115,11 +115,12 @@ def test_cancel_racing_publication_keeps_files_but_never_emits_success(tmp_path,
     assert not (out / 'execution.json').exists()
 
 
-@pytest.mark.parametrize('source_changed', [False, True])
-def test_native_dag_returns_stderr_to_assigned_actor_and_publishes(factory, tmp_path, monkeypatch, source_changed):
+@pytest.mark.parametrize('source_changed, bad_reply', [(False, False), (True, False), (False, True)])
+def test_native_dag_returns_stderr_to_assigned_actor_and_publishes(factory, tmp_path, monkeypatch, source_changed, bad_reply):
     from types import SimpleNamespace
     from agents import registry, workspace
     from agents.report_authoring_session import ReportStageSession
+    from agents.codex_provider import CodexToolArgumentError
     root = tmp_path / 'runs/tester/correct-data'; source = root / 'source.csv'
     out = root / 'derived'; artifact = out / 'artifacts/result.json'
     producer = node('analyze', tool='run_analysis_sandbox', args={
@@ -137,6 +138,10 @@ def test_native_dag_returns_stderr_to_assigned_actor_and_publishes(factory, tmp_
         assert 'ModuleNotFoundError' in str(request['messages'])
         assert 'absent_test_package_xyz' in str(request['messages'])
         calls.append(role.name)
+        if bad_reply and len(calls) == 1:
+            raise CodexToolArgumentError(())
+        if bad_reply:
+            assert 'could not be decoded' in request['system']
         if source_changed:source.write_text('x\n9\n')
         script = "import json,pathlib\npathlib.Path('/output/result.json').write_text(json.dumps({'value':1}))"
         return SimpleNamespace(id='model-test', content=[SimpleNamespace(type='tool_use',
@@ -150,7 +155,7 @@ def test_native_dag_returns_stderr_to_assigned_actor_and_publishes(factory, tmp_
         assert calls == ['analyst'] and not artifact.exists()
         return
     assert state['status'] == 'succeeded', state
-    assert calls == ['analyst']
+    assert calls == ['analyst'] * (2 if bad_reply else 1)
     assert artifact.read_text() == '{"value": 1}'
     assert len(state['result']['correction_attempts']) == 2
     assert state['result']['scientific_acceptance'] is False

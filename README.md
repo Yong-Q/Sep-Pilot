@@ -133,6 +133,12 @@ Slurm partitions, nodes, resource budgets, and software paths vary by site. Conf
 
 Workflow job states, tool receipts, and files help trace result provenance. `prefinish` means a tool has returned and the result still needs subsequent checks; a failed or pending node should not be treated as complete. Assess report and figure contents, units, sources, and unverified items against the research question. A short test does not replace convergence or physical validation.
 
+### December 28, 2026 regression checks
+
+The release candidate at `ec0a230` passed 4,133 backend tests with seven skips. The follow-up passed 402 targeted tests covering English execution requests, DAG transitions, isolated PDF output and recovery from malformed model corrections. A live model run submitted an explicitly authorized English request and delivered the computed result in chat. Two operator-assisted report replays produced PDFs from verified Zeo++ and machine-learning job artifacts, with no new simulations or model training.
+
+For offline PDF generation, the sandbox tool guides the agent to Matplotlib PdfPages and Pillow. A failed script can receive its isolated execution error and try a correction while retaining the original inputs, output declarations and authorization. [Sandbox recipe reuse and tool extension](docs/project-skills.md)
+
 ### December 12, 2026 branch validation
 
 | Check | Observed result |

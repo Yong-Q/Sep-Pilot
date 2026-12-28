@@ -5104,6 +5104,7 @@ _SCHEMAS['run_analysis_sandbox']['schema']['properties']['network_access']={'typ
     'description':'Use false for local CSV/JSON exports. Simple local data exports compile offline by default. Task-scoped network and shell access is enabled automatically for an active workflow when an operator proxy is configured; set false to opt out or true to require it. Python pip installs into /work/dependencies by default; /work persists across attempts for this task. Inputs remain read-only. Network may be unavailable; inspect stderr and choose a working approach.'}
 _SCHEMAS['run_analysis_sandbox']['description'] += ' With task network enabled, use shell commands and install dependencies in your own /work. Host environment variables are not forwarded.'
 _SCHEMAS['run_analysis_sandbox']['description'] += ' Existing owned PNG images can be read as /inputs/<input_id>.png and inserted into a directly authored PDF; declare it with format file and write it to /output/<name>.pdf. Generic file output accepts any format; the server preserves ownership and bytes, not academic style.'
+_SCHEMAS['run_analysis_sandbox']['description'] += ' For local PDF generation, start with matplotlib.backends.backend_pdf.PdfPages and use Pillow for images. Do not assume optional PDF libraries such as reportlab or PyMuPDF are installed in the isolated Python runtime.'
 
 _EXECUTORS = {
     'run_analysis_sandbox': _exec_run_analysis_sandbox,

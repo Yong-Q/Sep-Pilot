@@ -10,6 +10,15 @@ import os
 from pathlib import Path
 
 
+CORRECTION_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['correction'],
+    'properties': {'correction': {
+        'type': 'object', 'additionalProperties': False, 'required': ['script'],
+        'properties': {'script': {'type': 'string', 'minLength': 1, 'maxLength': 65536}},
+    }},
+}
+
+
 class SandboxSourceChanged(ValueError):
     def __init__(self, attempts):
         super().__init__('sandbox source changed; no corrected result was published')
