@@ -204,10 +204,13 @@ def _candidate(files, owner, step, node, output_format, *, review=False, remaini
                 observation["untrusted_data"] = raw.decode("utf-8")
                 preview_budget -= len(raw)
             observations.append(observation)
+        attempts = [{key: attempt[key] for key in ('attempt', 'status', 'exit_code', 'error_kind', 'diagnostic')
+                     if key in attempt} for attempt in result.get('correction_attempts', [])[:3]]
         return dict(step_id=step, path=ref["evidence_path"], sha256=producer["sha256"],
                     call_id=call_id, attempt_id=node.get("attempt_id"), job_ids=[],
                     artifact_observations=observations, evidence_scope="sandbox_derived_artifacts",
                     source_steps=contract.get("depends_on", []), method_facts={},
+                    sandbox_correction_attempts=attempts,
                     input_sources=[{"path": item["source_path"], "sha256": item["sha256"]}
                                    for item in result["inputs"]],
                     script_source={"path": str(files.root / script), "sha256": result["script_sha256"]},

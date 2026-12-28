@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 
 
 CORRECTION_SCHEMA = {
@@ -113,6 +114,12 @@ def run_self_correction(script, *, execute_attempt, request_correction, control_
         stderr = read_stderr(result)
         if not isinstance(stderr, str):
             raise TypeError('native sandbox stderr must be text')
+        # Keep a bounded diagnostic classification in the attested receipt.
+        # Raw stderr remains in the attempt directory and is untrusted.
+        missing = re.search(r"^ModuleNotFoundError: No module named '([A-Za-z_][A-Za-z0-9_.]{0,127})'$",
+                            stderr, re.MULTILINE)
+        if missing:
+            entry['diagnostic'] = {'exception': 'ModuleNotFoundError', 'missing_module': missing[1]}
         # This is explicitly untrusted data from the user's script. It cannot
         # override the approved input files, output contract, owner or control.
         try:

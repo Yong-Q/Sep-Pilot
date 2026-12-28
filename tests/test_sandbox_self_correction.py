@@ -21,9 +21,11 @@ def test_stderr_is_returned_to_same_correction_flow_then_succeeds():
         return {'script': 'print(2)'}
     result = module.run_self_correction('print(1)', execute_attempt=execute,
         request_correction=correct, control_valid=lambda: True,
-        read_stderr=lambda _: 'ModuleNotFoundError: missing library', verify_inputs=lambda _: True)
+        read_stderr=lambda _: "ModuleNotFoundError: No module named 'missing_library'", verify_inputs=lambda _: True)
     assert result['ok'] and calls == [(0, 'print(1)'), (1, 'print(2)')]
     assert [item['attempt'] for item in result['attempts']] == [1, 2]
+    assert result['attempts'][0]['diagnostic'] == {
+        'exception': 'ModuleNotFoundError', 'missing_module': 'missing_library'}
 
 
 @pytest.mark.parametrize('changed', [
