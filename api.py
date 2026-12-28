@@ -1678,6 +1678,13 @@ async def _gate_answer_delivery(conv, turn_uid, query, result, *, revision_of=No
                 return None
         verified = (unchanged and receipt.get('review_status') == 'verified'
                     and receipt.get('scientific_review',{}).get('passed') is True)
+        if verified and draft['runtime_completed'] and getattr(actor, '_lifecycle_store', None) and actor._runtime_snapshot:
+            from agents.answer_delivery import covered_completion_notices
+            notices = await asyncio.to_thread(actor._lifecycle_store.pending)
+            runtime = await asyncio.to_thread(actor._runtime_snapshot)
+            if not current():
+                return None
+            record['covered_notices'] = covered_completion_notices(notices, runtime or {}, draft)
         text = result if verified else limited_answer(event, receipt.get('reason') or '; '.join(
             receipt.get('scientific_review',{}).get('issues',[])) or '证据不完整或引用来源已变化。')
         # No await between final ownership/source recheck and selecting publication.

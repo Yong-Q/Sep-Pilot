@@ -89,3 +89,28 @@ def test_existing_job_binding_remains_available_for_non_sandbox_jobs():
     assert _match(event, runtime, delivery) == binding
     node["node_verification"] = None
     assert _match(event, runtime, delivery) is None
+
+
+@pytest.mark.parametrize('finished', ['corrected-clean'], indirect=True)
+def test_verified_report_covers_only_exact_queued_notices(finished):
+    from agents.answer_delivery import covered_completion_notices
+    root, state = finished
+    event, delivery = _delivery(root, state)
+    event['payload']['runtime_completed'] = False
+    parent = f"runtime:{event['payload']['runtime_id']}:start:{state['plan_version']}"
+    waiting = {'kind': 'supervisor_review', 'event_id': parent + ':review',
+               'payload': {'parent_event_id': parent, 'supervisor_decision': {'next_action': 'wait_existing'}}}
+    delivery['covered_notices'] = covered_completion_notices([event, waiting], state, delivery)
+    assert len(delivery['covered_notices']) == 2
+    for notice in (event, waiting):
+        assert _match(notice, state, delivery)
+        assert not _match(notice, state, dict(delivery, phase='limited'))
+        assert not _match(notice, state, dict(delivery, review_status='pending'))
+        changed = copy.deepcopy(notice)
+        changed['payload']['requires_user'] = True
+        assert not _match(changed, state, delivery)
+        changed = copy.deepcopy(notice)
+        changed['payload']['error'] = 'new failure'
+        assert not _match(changed, state, delivery)
+    assert not _match(event, dict(state, user_paused=True), delivery)
+    assert not _match(waiting, dict(state, plan_version=state['plan_version'] + 1), delivery)

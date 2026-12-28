@@ -181,9 +181,59 @@ def _delivered_sandbox(event, runtime, delivery, binding, node):
     return required.issubset({tuple(item) for item in delivery["sources"]})
 
 
+def covered_completion_notices(events, runtime, delivery):
+    """Bind only already queued, successful notifications to a completed draft."""
+    from .parallel_workflow import WorkflowStore
+    if (runtime.get('status') != 'completed' or not delivery.get('runtime_completed')
+            or runtime.get('user_paused') or not delivery.get('native_bindings')
+            or delivery.get('source_gaps') or not delivery.get('sources')
+            or digest(runtime.get('goal_contract')) != delivery.get('goal_sha256')):
+        return {}
+    version = runtime.get('plan_version')
+    workflow = WorkflowStore.identity(runtime['username'], runtime['conv_id'])
+    bound = {b['step_id']: b.get('token') for b in delivery['native_bindings']}
+    nodes = runtime.get('nodes') or {}
+    if not nodes or any(n.get('status') != 'succeeded' for n in nodes.values()):
+        return {}
+    # Only include reports where every producer is bound and other nodes
+    # merely read an artifact that is already in the verified source set.
+    paths = {path for path, _ in delivery['sources']}
+    for key, node in nodes.items():
+        contract = node.get('contract') or {}
+        if key in bound:
+            if not bound[key] or bound[key] != node.get('token') or contract.get('tool') != 'run_analysis_sandbox':
+                return {}
+        elif (contract.get('tool') not in {'read_file', 'read_scientific_document'}
+              or not contract.get('depends_on') or not set(contract['depends_on']) <= bound.keys()
+              or contract.get('arguments', {}).get('path') not in paths):
+            return {}
+    covered = {}
+    for event in events:
+        payload = event.get('payload') or {}
+        if payload.get('requires_user') or payload.get('error') or payload.get('failure_recovery'):
+            continue
+        if event.get('kind') == 'worker_completed':
+            key = payload.get('step_id')
+            node = nodes.get(key, {})
+            if (not node.get('token') or node['token'] != payload.get('correlation_token')
+                    or payload.get('runtime_id') != workflow or payload.get('plan_version') != version
+                    or payload.get('result_ref') != node.get('result_ref')
+                    or payload.get('evidence_call') != node.get('evidence_call')):
+                continue
+        elif event.get('kind') == 'supervisor_review':
+            decision = payload.get('supervisor_decision') or {}
+            if (decision.get('next_action') != 'wait_existing' or decision.get('scientific_review')
+                    or payload.get('parent_event_id') != f'runtime:{workflow}:start:{version}'):
+                continue
+        else:
+            continue
+        covered[event['event_id']] = digest([event['kind'], payload])
+    return covered
+
+
 def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
     """An already delivered exact native attempt needs no new model turn."""
-    if (event.get('kind') not in {'worker_completed','job_completed'} or runtime.get('status')!='completed'
+    if (event.get('kind') not in {'worker_completed','job_completed','supervisor_review'} or runtime.get('status')!='completed'
             or delivery.get('phase') not in {'published','limited'}
             or delivery.get('review_status') not in {'verified','insufficient_evidence'}
             or delivery.get('runtime_completed') is not True or not delivery.get('sources')
@@ -191,6 +241,15 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
             or (delivery.get('username'),delivery.get('conv_id'))!=(runtime.get('username'),runtime.get('conv_id'))):return None
     payload=event.get('payload') or {};receipt=event.get('supervisor_receipt') or {}
     if payload.get('requires_user') or receipt.get('scientific_review',{}).get('passed') is False:return None
+    covered = delivery.get('covered_notices') or {}
+    if (event.get('event_id') in covered and delivery.get('phase') == 'published'
+            and delivery.get('review_status') == 'verified' and delivery.get('review_receipt_sha256')
+            and delivery.get('publication_id') == delivery.get('draft_id')
+            and covered_completion_notices([event], runtime, delivery).get(event['event_id'])
+                == covered[event['event_id']]):
+        return {'event_id': event['event_id'], 'plan_version': runtime['plan_version']}
+    if event.get('kind') == 'supervisor_review':
+        return None
     for binding in delivery.get('native_bindings') or []:
         node=runtime.get('nodes',{}).get(binding.get('step_id'),{})
         if node.get('contract', {}).get('tool') == 'run_analysis_sandbox':
