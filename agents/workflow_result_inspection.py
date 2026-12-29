@@ -30,7 +30,8 @@ def native_inspection_kind(contract):
 def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_valid=None):
     """The caller binds this to its owned Session and records the returned evidence.
 
-    Supports GCMC, typed cDFT submissions and site membrane model receipts.
+    Supports GCMC, typed cDFT submissions, accepted MD runs, Zeo++,
+    local analysis and site membrane model receipts.
     Other capabilities fail explicitly, without inspecting arbitrary paths.
     """
     from .gcmc_results import proof_files_unchanged
@@ -50,11 +51,14 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
     is_cdft = native_kind == 'cdft_native'
     local = (node.get('contract') or {}).get('tool') in {'run_analysis_sandbox', 'compare_paired_metrics'}
     pore = (node.get('contract') or {}).get('tool') == 'run_pore_analysis'
-    if native_kind is None and not local and not pore:
+    md = ((node.get('contract') or {}).get('tool') == 'run_md_optimize'
+          and (node['contract'].get('arguments') or {}).get('mode') == 'md')
+    if native_kind is None and not local and not pore and not md:
         return {'status': 'unsupported', 'read_only': True, 'executed': False,
                 'step_id': step_id, 'error': 'native result inspection is not implemented for this tool/action',
                 'supported_capabilities': {'run_gcmc_isotherm':['native_results'],'run_gcmc_batch':['native_results'],
                                            'run_cdft':['submit:existing_typed_dossier'],
+                                           'run_md_optimize':['md:existing_typed_dossier'],
                                            **{name: ['membrane_native'] for name in ADAPTERS}},
                 'available_read_only_tools':['read_file','get_tool_schema']}
     token = node.get('token')
@@ -71,7 +75,7 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             return getattr(main, '_api_turn_id', None) == turn
     identity_fields = ('token', 'attempt_id', 'job_ids', 'contract', 'result_ref', 'result',
                        'status', 'jobs_confirmed_terminal', 'tool_returned', 'dispatch_phase', 'started_at')
-    if is_cdft:
+    if is_cdft or md:
         identity_fields += ('effective_arguments', 'resource_review', 'resource_allocation', 'validation_dossier')
     identity = {key: copy.deepcopy(node.get(key)) for key in identity_fields}
     upstream, upstream_identity = None, {}
@@ -85,6 +89,8 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
     ledger_fields = ('attempt_id', 'tool', 'params', 'fingerprint', 'job_ids', 'status', 'last_result')
     watch_fields = ('username', 'conv_id', 'tool', 'attempt_id', 'recovery_key',
                     'terminal', 'failed', 'state', 'work_dir')
+    if md:
+        watch_fields += ('job_id', 'node')
     def native_authority():
         entry = ledger.snapshot().get(node.get('recovery_key'), {})
         jobs = {str(job): runtime.job_watch.get(str(job)) or {} for job in node.get('job_ids', [])} if runtime.job_watch else {}
@@ -114,6 +120,11 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             raise ValueError('owned result inspection was superseded or its native attempt changed')
 
     current()
+    if md:
+        from .md_production import inspect_owned_production
+        observation = inspect_owned_production(runtime.root, state, step_id, goal, native_binding)
+        current()
+        return observation
     if pore:
         observation = dict(step_id=step_id, read_only=True, no_resubmission=True,
                            node_status=node['status'], job_ids=node.get('job_ids') or [])

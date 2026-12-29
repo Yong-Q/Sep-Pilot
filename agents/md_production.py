@@ -205,3 +205,68 @@ def md_delivery_context(root, node, facts):
                                     'The CIF path alone does not prove its historical contents.')
     except (KeyError, ValueError, TypeError, OSError, IndexError, AttributeError, OverflowError):
         return placement
+
+
+def inspect_owned_production(root, state, step, goal, binding):
+    """Inspect one current MD attempt without granting finish or retry authority."""
+    from .answer_delivery import sources_unchanged, source_references
+    from .report_recovery import _OwnedFiles, _same
+    from .result_delivery import verified_producer_result
+    from .scientific_review import native_result_sources
+    from .workflow_patch import execution_contract
+
+    node = state['nodes'][step]
+    contract = node['contract']
+    approved = [n for n in goal.get('approved_nodes', []) if n.get('step_id') == step]
+    original = [n for n in state['goal_contract'].get('approved_nodes', []) if n.get('step_id') == step]
+    if (root.parent.name != state['username'] or root.name != state['conv_id']
+            or len(approved) != 1 or len(original) != 1
+            or not _same(execution_contract(approved[0]), execution_contract(contract))
+            or not _same(execution_contract(original[0]), execution_contract(contract))
+            or goal.get('approved_plan_version') != state['plan_version']
+            or state['goal_contract'].get('approved_plan_version') != state['plan_version']
+            or state['goal_contract'].get('version') != goal.get('version')):
+        raise ValueError('MD result is not bound to the current approved plan')
+    receipt = dict(step_id=step, read_only=True, executed=False, no_resubmission=True,
+                   node_status=node.get('status'), job_ids=node.get('job_ids') or [],
+                   scientific_acceptance_unchanged=True)
+    if node.get('status') != 'succeeded':
+        return dict(receipt, status='not_ready')
+    ledger = binding['ledger']
+    job, = receipt['job_ids']
+    watched = binding['jobs'].get(str(job)) or {}
+    owner = {k:state[k] for k in ('username', 'conv_id')}
+    work = node['result'].get('work_dir')
+    if (not node.get('token') or not node.get('attempt_id') or not node.get('recovery_key')
+            or node.get('jobs_confirmed_terminal') is not True or node.get('tool_returned') is not True
+            or node.get('validation_dossier', {}).get('verdict') != 'pass'
+            or not work or not Path(work).is_relative_to(root) or '..' in Path(work).parts
+            or any(watched.get(k) != v for k,v in owner.items())
+            or str(watched.get('job_id')) != str(job) or watched.get('tool') != contract['tool']
+            or watched.get('work_dir') != work or watched.get('terminal') is not True
+            or watched.get('failed') is not False or watched.get('state') != 'COMPLETED'
+            or any(node[k] != watched.get(k) for k in ('attempt_id', 'recovery_key'))
+            or ledger.get('status') != 'completed' or ledger.get('tool') != contract['tool']
+            or ledger.get('attempt_id') != node['attempt_id'] or ledger.get('job_ids') != [job]
+            or not _same(ledger.get('params'), node.get('effective_arguments') or contract['arguments'])
+            or not _same(ledger.get('last_result'), node.get('result'))):
+        raise ValueError('missing matched terminal MD attempt')
+    files = _OwnedFiles(root, owner)
+    try:
+        actual = verified_producer_result(files, root, step, node)
+        if str(actual.get('job_id')) != str(job) or actual.get('submitted') is not True:
+            raise ValueError('MD producer differs from the completed job')
+    finally:
+        files.close()
+    sources = native_result_sources(state, root/'evidence', selected_steps={step})
+    source, = sources
+    facts = source['method_facts'].get('md_native') or {}
+    if (not facts.get('production_thermo') or facts.get('result_dir') != work
+            or not sources_unchanged(source_references(dict(payload=dict(native_result_sources=sources))))):
+        raise ValueError('MD evidence is incomplete or changed')
+    placement = source.get('controller_evidence') or {}
+    if placement and placement.get('reported_node') != watched.get('node'):
+        raise ValueError('observed MD placement differs from the current job')
+    return dict(receipt, status='inspected', method_facts=source['method_facts'],
+                controller_evidence=placement,
+                evidence_call_id=source['call_id'])

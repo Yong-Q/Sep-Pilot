@@ -4084,7 +4084,7 @@ _SCHEMAS = {
         "schema":{"type":"object","properties":{"step_id":{"type":"string","minLength":1},"timeout_seconds":{"type":"integer","minimum":1},"walltime":{"type":"string","pattern":"^[0-9]+:[0-5][0-9]:[0-5][0-9]$"}},"required":["step_id","timeout_seconds","walltime"],"additionalProperties":False},
     },
     "inspect_workflow_result": {
-        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports run_pore_analysis, GCMC, cDFT submit, membrane models, run_analysis_sandbox artifacts and compare_paired_metrics. Local results return not_ready until completed. Block count does not establish convergence.",
+        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports run_pore_analysis, GCMC, cDFT submit, run_md_optimize in md mode (verified production samples and MPI counts), membrane models, run_analysis_sandbox artifacts and compare_paired_metrics. Local results return not_ready until completed. Block count does not establish convergence.",
         "schema": {"type": "object", "properties": {"step_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["step_id"], "additionalProperties": False},
     },
     "inspect_runtime": {
