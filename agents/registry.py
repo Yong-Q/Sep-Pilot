@@ -3664,7 +3664,7 @@ _SCHEMAS = {
             "required": ["cif_dir", "output_dir", "limit"]},
     },
     "analyze_gcmc_screening": {
-        "description": "Collect completed owned native GCMC results for one or multiple gases with absolute mol/kg-framework loading, uncertainty, actual production/initialization cycles and source SHA. CSV columns are material, <gas>_loading_mol_kg (numeric), <gas>_raw_error_mol_kg, <gas>_error_kind, <gas>_production_cycles and <gas>_initialization_cycles. Use exact names with the supplied gas label. loading_unit is text. Legacy *_std_mol_kg stores the raw +/- value and must not be assumed to be a standard deviation. Ratios require two gases and are not IAST selectivity. Optional canonical cDFT CSV references remain separate mol/L columns; default no mixed-method ranking or conversion. Explicit within_method_ratio_combined ranks dimensionless within-method gas-pair ratios across the full reference inventory with per-row method/source labels and different-Hamiltonian limitations; never divide GCMC by cDFT. Publish new immutable CSV/Markdown paths; never overwrite source or different existing reports. Unknown convergence stays unknown.",
+        "description": "Collect completed owned native GCMC results for one or multiple gases with absolute mol/kg-framework loading, uncertainty, actual production/initialization cycles and source SHA. CSV columns are material, <gas>_loading_mol_kg (numeric), <gas>_raw_error_mol_kg, <gas>_error_kind, <gas>_production_cycles and <gas>_initialization_cycles. Use exact names with the supplied gas label. loading_unit is text. Its exact value for native GCMC rows is mol/kg_framework (mol per kg of dry framework). Legacy *_std_mol_kg stores the raw +/- value and must not be assumed to be a standard deviation. Ratios require two gases and are not IAST selectivity. Optional canonical cDFT CSV references remain separate mol/L columns; default no mixed-method ranking or conversion. Explicit within_method_ratio_combined ranks dimensionless within-method gas-pair ratios across the full reference inventory with per-row method/source labels and different-Hamiltonian limitations; never divide GCMC by cDFT. Publish new immutable CSV/Markdown paths; never overwrite source or different existing reports. Unknown convergence stays unknown.",
         "schema": {"type": "object", "properties": {
             "work_dir": {"type": "string", "minLength": 1},
             "gases": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": True},
@@ -5090,6 +5090,24 @@ _SCHEMAS['run_analysis_sandbox']={
 
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['input_files']['items']['properties']['format']['enum'].append('png')
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['input_files'].pop('maxItems',None)
+
+
+def _describe_mounted_inputs(tool):
+    """Keep planning help aligned with the runtime adapter's format mapping."""
+    from .plot_input_adapter import FORMATS
+    inputs = _SCHEMAS[tool]['schema']['properties']['input_files']
+    formats = inputs['items']['properties']['format']['enum']
+    mounts = ', '.join(f'{name} → /inputs/<input_id>{FORMATS[name]}' for name in formats)
+    inputs['description'] = (
+        f'Read-only paths follow the declared format ({mounts}). '
+        f'For example, a UTF-8 CIF declared as text with input_id A mounts at '
+        f'/inputs/A{FORMATS["text"]}. Original bytes are preserved. '
+        'Read sandbox_path in /inputs/audit.json for the exact mounted path.')
+
+
+_describe_mounted_inputs('plot_result_code')
+_describe_mounted_inputs('run_analysis_sandbox')
+
 _SCHEMAS['run_analysis_sandbox']['schema']['properties']['network_access']={'type':'boolean',
     'description':'Use false for local CSV/JSON exports. Simple local data exports compile offline by default. Task-scoped network and shell access is enabled automatically for an active workflow when an operator proxy is configured; set false to opt out or true to require it. Python pip installs into /work/dependencies by default; /work persists across attempts for this task. Inputs remain read-only. Network may be unavailable; inspect stderr and choose a working approach.'}
 _SCHEMAS['run_analysis_sandbox']['description'] += ' With task network enabled, use shell commands and install dependencies in your own /work. Host environment variables are not forwarded.'

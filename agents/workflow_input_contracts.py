@@ -160,6 +160,13 @@ def membrane_input_issue(tool, arguments, nodes, ancestors, conversation_root):
     return artifact_issue(tool, "input_path", arguments, producers[0], path)
 
 
+def cdft_material_artifact(relative):
+    """Keep the compile-time alias and verified runtime handoff allowlists identical."""
+    parts = relative.parts
+    return (len(parts) == 3 and parts[0] == 'input_dir' and parts[1] not in ('.', '..')
+            and parts[2] in {'output.dat', 'input.dat', 'hr.dat', 'solver.log', 'execution.json'})
+
+
 def bind_cdft_analysis_files(contract, states, arguments):
     """Bind only managed files proven by one verified immediate cDFT producer."""
     from .recovery import result_object
@@ -216,8 +223,7 @@ def bind_cdft_analysis_files(contract, states, arguments):
                 target = actual/relative
                 if relative == Path('results.csv'):
                     checksum = native.get('collected_csv_sha256')
-                elif (len(relative.parts)==3 and relative.parts[0]=='input_dir'
-                      and relative.name in {'output.dat','input.dat','hr.dat','solver.log','execution.json'}):
+                elif cdft_material_artifact(relative):
                     material = (native.get('materials') or {}).get(relative.parts[1]) or {}
                     checksum = (material.get('artifacts',{}).get(str(target)) or {}).get('sha256')
                 else:

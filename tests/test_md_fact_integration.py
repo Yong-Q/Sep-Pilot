@@ -280,3 +280,75 @@ def test_md_reader_source_is_bound_to_log_and_local_trajectory(md_run, mutation)
     (md_run/'md_result.json').write_text(json.dumps(dict(mode='md',success=True,energy=2,thermo_history=history)))
     observed = inspect_md_run(md_run)
     assert ('thermo_history.json' in observed['artifacts']) == (mutation=='none')
+
+
+@pytest.mark.parametrize('change', ['settles', 'unstable', 'bytes', 'inode', 'size'])
+def test_md_first_open_may_refresh_timestamp_only_with_stable_identical_bytes(md_run, monkeypatch, change):
+    import os
+    from bimem_agent.result_inspector import _read_local_md_file
+
+    name = 'md_result.json'
+    path = md_run / name
+    original = path.read_bytes()
+    original_stat = os.stat
+    count = 0
+
+    def observe(file, *args, **kwargs):
+        nonlocal count
+        if file == name and kwargs.get('dir_fd') is not None:
+            count += 1
+            if count == 2:
+                if change == 'bytes':
+                    path.write_bytes(b' ' * len(original))
+                elif change == 'size':
+                    path.write_bytes(original + b' ')
+                elif change == 'inode':
+                    path.rename(md_run / 'previous.json')
+                    path.write_bytes(original)
+                else:
+                    os.utime(path, (1, 1))
+            if count == 3 and change == 'unstable':
+                os.utime(path, (2, 2))
+        return original_stat(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', observe)
+    if change == 'settles':
+        raw, artifact = _read_local_md_file(md_run, name, 8192)
+        assert raw == original and artifact['sha256'] == hashlib.sha256(original).hexdigest()
+        assert count == 3
+    else:
+        with pytest.raises(ValueError, match='changed'):
+            _read_local_md_file(md_run, name, 8192)
+
+
+def test_md_dossier_recalls_shared_file_leases_before_sampling(md_run, tmp_path, monkeypatch):
+    import os
+    from agents import workload_budget
+    real_open = os.open
+    busy = {'md_result.json', 'solver.log'}
+    observed = []
+
+    def busy_once(file, flags, *extra, **options):
+        if file in busy and flags & os.O_NONBLOCK:
+            observed.append(file)
+            busy.remove(file)
+            raise BlockingIOError('NFS writer lease')
+        return real_open(file, flags, *extra, **options)
+
+    monkeypatch.setattr(workload_budget.os, 'open', busy_once)
+    dossier = build_validation_dossier(node(md_run), 'nfs-test', tmp_path / 'evidence')
+    assert set(observed) == {'md_result.json', 'solver.log'}
+    assert dossier['verdict'] == 'pass' and dossier['method_facts']['md_native']['ok']
+
+
+def test_production_extrema_are_from_sampled_rows_not_just_endpoints():
+    from agents.md_production import production_summary
+    evidence = production_summary(_production_block('72 299 1000\n76 201 1010\n80 296 980\n').encode())
+    temp = evidence['sample_statistics']['Temp']
+    assert temp['minimum'] == 201 and temp['minimum_step'] == 76 and temp['range'] == 98
+    assert not temp['nondecreasing'] and not temp['nonincreasing']
+    assert temp['minimum_line'] == evidence['first']['line'] + 1
+    volume = evidence['sample_statistics']['Volume']
+    assert volume['range'] == 30 and volume['maximum_step'] == 76
+    assert not volume['nonincreasing'] and not volume['nondecreasing']
+    assert not evidence['scientific_acceptance']

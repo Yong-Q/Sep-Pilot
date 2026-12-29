@@ -6,7 +6,7 @@ from pathlib import Path
 import warnings
 
 from .cdft_partial_recovery import prove_completed_attempt
-from .cdft_result_facts import _input_facts
+from .cdft_result_facts import _input_facts, mixture_trace
 from .report_recovery import _OwnedFiles
 from .workload_context import _read_regular
 from .workflow_result_inspection import _cdft_preparation_context, _cdft_resource_context
@@ -160,6 +160,31 @@ def delivery_evidence(state, step, root, native):
                 context['matching_native_review'] = {k:ref[k] for k in ('path','size','sha256')}
         except (OSError, ValueError):
             pass
+        # Earlier dossiers retained only the hashes of mixed-component logs.
+        # Keep those dossiers untouched and bind printed samples as new observations.
+        gases = native.get('gases') or []
+        if 1 <= len(gases) <= 64 and len(sources) <= 12:
+            logs = {}
+            for name, material in (native.get('materials') or {}).items():
+                if len(logs) >= 12 or Path(name).name != name or name in ('', '.', '..'):
+                    break
+                log = files.owned(Path(attempt['work_dir'])/'input_dir'/name/'solver.log')
+                expected = material.get('artifacts',{}).get(str(log),{})
+                if not 0 < expected.get('size',0) <= 512*1024:
+                    continue
+                raw, digest = _read_regular(log,limit=512*1024)
+                if digest != expected.get('sha256'):
+                    raise ValueError('native solver log changed')
+                total = material.get('output_facts',{}).get('total_density_molec_A3')
+                text = raw.decode('utf-8', errors='replace')
+                trace = (mixture_trace(text,gases,total) if len(gases)>1 else material.get('minimization_trace'))
+                # Report only known native markers, never arbitrary log text.
+                markers = {'时间已写入 time.txt','plan free ok','array free ok','fftw free ok','mx free ok'}
+                tail = [line.strip() for line in text.splitlines()[-10:] if line.strip() in markers]
+                logs[name]=dict(path=str(log),sha256=digest,trace=trace,cleanup_messages=tail,
+                                scope='Log markers and printed values alone do not establish convergence.')
+            if logs:
+                observation['solver_log_observations']=logs
         if prep['status']=='matched_preparation_manifest':
             try:
                 observation['structure_comparison']=_compare_structures(files,attempt,sources,native)

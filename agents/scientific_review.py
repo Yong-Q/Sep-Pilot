@@ -480,6 +480,19 @@ def _gcmc_summary_source(state, step, root, remaining):
         files.close()
 
 
+def _with_gcmc_execution(state, step, root, facts):
+    if not isinstance(facts.get('gcmc_native'), dict):
+        return facts
+    from .gcmc_review import delivery_evidence
+    try:
+        execution = delivery_evidence(state, step, root, facts['gcmc_native'])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        # Additional provenance is optional. Never invent missing directives,
+        # host data or runtime utilization from the approved plan.
+        return facts
+    return dict(facts, gcmc_execution=execution)
+
+
 def native_result_sources(state, evidence_root, answer=None, *, selected_steps=None):
     """Resolve current executor dossiers and proven local presentations."""
     if not evidence_root or not isinstance(state, dict): return []
@@ -555,7 +568,7 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
             if any(dossier.get(key) != value or full.get(key) != value for key, value in expected.items()):
                 continue
             observations=[]
-            facts = dossier.get('method_facts') or {}
+            facts = _with_gcmc_execution(state, step, root.parent, dossier.get('method_facts') or {})
             if expected['tool'] == 'run_pore_analysis' and facts.get('pore_native'):
                 from .pore_facts import inspect_pore
                 from .result_validation import _result_root
@@ -715,7 +728,7 @@ def native_inspection_sources(calls, state, evidence_root, answer=None):
                         or native.get('root') != result_object(producer.get('result')).get('work_dir')): continue
             found.append({'path': str(path), 'sha256': checksum, 'call_id': call_id,
                           'step_id': step, 'attempt_id': node['attempt_id'], 'job_ids': node['job_ids'],
-                          'method_facts': result['method_facts']})
+                          'method_facts': _with_gcmc_execution(state, step, root.parent, facts)})
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return found

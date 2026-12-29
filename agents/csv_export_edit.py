@@ -203,12 +203,33 @@ _TABLE_ATTRIBUTES = frozenset((
     "DictReader DictWriter reader writer writerow writerows writeheader fieldnames dump dumps "
     "path basename splitext makedirs mkdir parent stem open read read_text read_bytes write "
     "as_tuple digits is_finite is_zero name removesuffix removeprefix adjusted quantize scaleb floor ceil log log10 sqrt exp isfinite mean median stdev "
-    "append extend sort get keys items values setdefault issubset join replace split splitlines "
+    "append extend sort get keys items values setdefault issubset intersection update join replace split splitlines "
     "strip lstrip rstrip startswith endswith lower upper casefold sub search fullmatch group I"
 ).split())
 
 
-def _table_labels(arguments, inputs, outputs):
+_READER_FIELDS = frozenset(
+    {'line_num', 'dialect', 'restkey', 'restval', 'union', 'difference', 'isdisjoint',
+     'symmetric_difference', 'issuperset', 'isnumeric', 'isdigit', 'isdecimal', 'isalpha',
+     'isascii', 'isidentifier', 'isprintable', 'isspace', 'isupper', 'islower', 'splitlines'})
+
+
+def _reader_signatures(script):
+    """Identify unchanged top-level helper definitions and their exact call sites."""
+    from collections import defaultdict
+    tree = ast.parse(script)
+    definitions, calls = defaultdict(list), defaultdict(list)
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef):
+            definitions[fn.name].append(ast.dump(fn))
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in definitions:
+            calls[item.func.id].append(ast.dump(item))
+    return {name: (bodies[0], calls[name]) for name, bodies in definitions.items()
+            if len(bodies) == 1 and calls[name]}
+
+
+def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     """Conservative script eligibility, independent of sandbox enforcement."""
     from .sandbox_planning_contract import local_data_export
 
@@ -231,21 +252,67 @@ def _table_labels(arguments, inputs, outputs):
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
             key = stmt.targets[0].id
             names[key] = literal(stmt.value) if key not in names else None
+    # Local CSV reader helpers may receive paths as explicit positional
+    # literals. Only propagate one unmodified parameter with every direct
+    # call known, never a computed path, a default argument or a callback.
+    helper_paths = {}
+    preserved_fields = set()
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or not fn.args.args:
+            continue
+        if fn.args.posonlyargs or len(fn.args.defaults) >= len(fn.args.args):
+            continue
+        parameter = fn.args.args[0].arg
+        if any(isinstance(n, (ast.Lambda, ast.ClassDef, ast.AsyncFunctionDef))
+               or isinstance(n, ast.FunctionDef) and (n is not fn or n.name == parameter)
+               or isinstance(n, ast.Name) and n.id == parameter and not isinstance(n.ctx, ast.Load)
+               for n in ast.walk(fn)):
+            continue
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Name) and n.func.id == fn.name]
+        if not calls or any(not n.args or not isinstance(n.args[0], ast.Constant)
+                            or n.args[0].value not in inputs for n in calls):
+            continue
+        uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == fn.name]
+        if {id(n) for n in uses} != {id(n.func) for n in calls}:
+            continue
+        for call in ast.walk(fn):
+            if not isinstance(call, ast.Call):
+                continue
+            if isinstance(call.func, ast.Name) and call.func.id == 'open' and call.args:
+                operand = call.args[0]
+            elif isinstance(call.func, ast.Attribute) and call.func.attr == 'open':
+                operand = call.func.value
+            else:
+                continue
+            if (isinstance(operand, ast.Call) and isinstance(operand.func, ast.Name)
+                    and operand.func.id == 'Path' and len(operand.args) == 1 and not operand.keywords):
+                operand = operand.args[0]
+            if isinstance(operand, ast.Name) and operand.id == parameter:
+                helper_paths[id(call)] = {n.args[0].value for n in calls}
+                if fn.name in unchanged_readers:
+                    # Permit unchanged *data* diagnostics in a verified CSV
+                    # reader, never new I/O or dynamic access capabilities.
+                    preserved_fields.update(id(item) for item in ast.walk(fn)
+                        if isinstance(item, ast.Attribute) and item.attr in _READER_FIELDS)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith('/'):
             paths.add(node.value)
         # A comment, a log message or a variable name alone is not a table label.
         if isinstance(node, (ast.List, ast.Tuple, ast.Dict, ast.JoinedStr)):
             for child in ast.iter_child_nodes(node):
-                if isinstance(child, ast.Constant) and isinstance(child.value, str):
-                    labels.update(child.value.split(','))
+                value = literal(child)
+                if value:
+                    labels.update(value.split(','))
         if isinstance(node, ast.ImportFrom) and (node.level or node.module == 'os'
                 or any(a.name.startswith(('_', '*')) for a in node.names)):
             raise ValueError('unsupported import')
         if isinstance(node, ast.Name) and node.id in {
                 'getattr', 'setattr', 'delattr', 'vars', 'globals', 'locals', 'breakpoint', '__builtins__'}:
             raise ValueError('dynamic access')
-        if isinstance(node, ast.Attribute) and node.attr not in _TABLE_ATTRIBUTES:
+        if (isinstance(node, ast.Attribute) and node.attr not in _TABLE_ATTRIBUTES
+                and id(node) not in preserved_fields):
             raise ValueError('unsupported side effect')
         if not isinstance(node, ast.Call):
             continue
@@ -264,7 +331,11 @@ def _table_labels(arguments, inputs, outputs):
             mode = literal(args[0]) if args else next((literal(k.value) for k in node.keywords if k.arg == 'mode'), 'r')
             if mode not in {'r', 'rt', 'w', 'wt'} or any(k.arg in {None, 'opener'} for k in node.keywords):
                 raise ValueError('unsupported file mode')
-            if mode.startswith('r'):
+            if id(node) in helper_paths:
+                if not mode.startswith('r'):
+                    raise ValueError('reader helper cannot write')
+                reads.update(helper_paths[id(node)])
+            elif mode.startswith('r'):
                 reads.add(path)
             elif path not in writes:
                 writes.add(path)
@@ -276,7 +347,7 @@ def _table_labels(arguments, inputs, outputs):
     return labels, rows
 
 
-def _table_delta(left, right, metric):
+def _table_delta(left, right, metric, source_header=()):
     """Remove only a verified additive change before comparing all fields."""
     old, = [o for o in left['declared_outputs'] if o['format'] == 'csv']
     new, = [o for o in right['declared_outputs'] if o['format'] == 'csv']
@@ -304,11 +375,18 @@ def _table_delta(left, right, metric):
     inputs = {'/inputs/' + (item.get('input_id') or f'input{i}') + '.csv'
               for i, item in enumerate(left['input_files'])}
     files = {'/output/' + o['name'] for o in outputs}
-    previous, old_rows = _table_labels(left, inputs, files)
-    current, _ = _table_labels(right, inputs, files)
+    if any(not isinstance(a.get('script'), str) or len(a['script']) > 65536 for a in (left, right)):
+        return False
+    original = _reader_signatures(left['script'])
+    revised = _reader_signatures(right['script'])
+    unchanged = {name for name in original if original[name] == revised.get(name)}
+    previous, old_rows = _table_labels(left, inputs, files, unchanged)
+    current, _ = _table_labels(right, inputs, files, unchanged)
     if not old_rows <= current:
         return False
-    if not (added or {metric}) <= current - previous or not set(updated) <= current:
+    inherited = set(source_header) if all('.fieldnames' in a['script'] for a in (left, right)) else set()
+    if (not (added or {metric}) <= current - previous - inherited
+            or not set(updated) <= current | inherited):
         return False
     left.pop('script')
     right.pop('script')
@@ -324,6 +402,9 @@ def pending_table_extension(existing, changes, goal, runtime, message):
     if not isinstance(message, str) or not 0 < len(message) <= 2048:
         return None
     text = re.sub(r'(?:不要|禁止|不)(?:重复提交|重算|重新提交)(?=[，。；,;\s]|$)', '', message)
+    # A trailing request to discuss applicability is not a request for
+    # permission to edit. Keep questions about the edit itself ambiguous.
+    text = re.sub(r'(?<=[，。；])(?:请)?(?:说明|分析|判断)(?:能否|是否)(?:用于|支持|说明|推断)', '', text)
     if (re.search(r'不|暂停|确认|禁止|取消|能否|是否|如果|暂缓|拒绝|考虑|别|先等|等待|假设|或者|示例|例如|停止|撤回|勿|仅讨论|重算|重新提交|'
                   r'[?？“”‘’"\x27\x60]|\b(?:not|never|no|pause|if|wait|cancel|instead|could|without|confirm|approve|maybe|should|would|or|example)\b', text, re.I)
             or not re.search(r'继续|直接执行|\b(?:proceed|continue)\b', text, re.I)
@@ -358,10 +439,17 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
             or before['status'] != 'pending' or current['status'] != 'pending'
             or any(n.get(k) for n in (before, current)
                    for k in ('token', 'attempt_id', 'job_ids', 'attempt_history', 'result_ref', 'started_at'))
-            or not after['depends_on'] or any(step in n.get('contract', {}).get('depends_on', []) for n in nodes.values())
-            or any(step in n.get('depends_on', []) for n in [*existing, *goal.approved_nodes])):
+            or not after['depends_on']):
         return None
     approved = {n['step_id']: n for n in goal.approved_nodes}
+    # A reviewed pore/table plan can also contain simple readbacks. They
+    # remain pending with exactly their original path and binding.
+    from .supplied_gas_scope import existing_join_receipt
+    evidence = existing_join_receipt(goal, runtime, existing, step)
+    consumers = ({k for k,n in nodes.items() if step in n.get('contract', {}).get('depends_on', [])}
+                 | {n['step_id'] for n in [*existing, *goal.approved_nodes] if step in n.get('depends_on', [])})
+    if consumers and (not evidence or not consumers <= set(evidence['readers'])):
+        return None
     prior, proposed = execution_contract(before), execution_contract(after)
     if (len(approved) != len(goal.approved_nodes)
             or _encoded(prior) != _encoded(execution_contract(approved[step]))
@@ -369,8 +457,12 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
             or prior['tool'] != 'run_analysis_sandbox' or prior['input_bindings'] or prior['resource_locks']):
         return None
     sources, tokens = set(), {}
+    if evidence:
+        sources.add(evidence['path'])
     for key in prior['depends_on']:
         node = nodes[key]
+        if evidence and key in evidence['readers']:
+            continue
         if (node['status'] not in {'running', 'waiting_jobs', 'prefinish', 'succeeded'} or not node.get('token')
                 or _encoded(execution_contract(node['contract'])) != _encoded(execution_contract(approved[key]))):
             return None
@@ -384,8 +476,9 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
             or not dest.is_absolute() or dest.exists() or dest.is_symlink()
             or len(outputs) not in (1, 2) or any(Path(o['name']).name != o['name'] for o in outputs)
             or prior['expected_outputs'] != [str(dest / 'artifacts' / o['name']) for o in outputs]
-            or not _table_delta(left, right, metric) or _encoded(prior) != _encoded(proposed)):
+            or not _table_delta(left, right, metric, (evidence or {}).get('header', ()))
+            or _encoded(prior) != _encoded(proposed)):
         return None
     return dict(step_id=step, plan_version=runtime['plan_version'],
                 message_sha256=hashlib.sha256(message.encode()).hexdigest(),
-                patch_sha256=hashlib.sha256(_encoded([changes, tokens]).encode()).hexdigest())
+                patch_sha256=hashlib.sha256(_encoded([changes, tokens, evidence] if evidence else [changes, tokens]).encode()).hexdigest())

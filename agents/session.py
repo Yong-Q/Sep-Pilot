@@ -799,18 +799,29 @@ class Session:
         native_bindings = []
         for source in native_sources:
             current_node = runtime.get('nodes',{}).get(source['step_id'],{})
-            if source.get("evidence_scope") == "sandbox_derived_artifacts":
-                from .learned_recipes import inspection_receipts
-                source["method_history"] = inspection_receipts(self, current_node)
-                if self._evidence_root and not self._interrupt_requested():
-                    from .sandbox_cli_review import verify_export
-                    replay = verify_export(self._evidence_root.parent, source, current_node,
-                                           runtime.get('goal_contract', {}).get('original_goal'))
-                    if replay:
-                        source['cli_verification'] = replay
             native_bindings.append({'step_id':source['step_id'],'token':current_node.get('token'),
                 'attempt_id':source.get('attempt_id'),'job_ids':source.get('job_ids',[]),
                 'dossier_call_id':current_node.get('validation_dossier',{}).get('evidence_call_id')})
+            if source.get("evidence_scope") == "sandbox_derived_artifacts":
+                from .learned_recipes import inspection_receipts
+                source["method_history"] = inspection_receipts(self, current_node)
+                from .revision_proofs import reuse_proofs
+                if reuse_proofs(source, native_bindings[-1]):
+                    continue
+                if self._evidence_root and not self._interrupt_requested():
+                    from pathlib import Path
+                    from .sandbox_cli_review import verify_export
+                    if (current_node.get('contract', {}).get('arguments', {}).get('network_access') is False
+                            and any(Path(a['path']).suffix.lower() in ('.sqlite','.sqlite3','.db')
+                                    for a in source.get('artifact_observations', []))):
+                        from .sandbox_table_review import sqlite_observation
+                        db = sqlite_observation(self._evidence_root.parent, source)
+                        if db:
+                            source['sqlite_observation'] = db
+                    replay = verify_export(self._evidence_root.parent, source, current_node,
+                                           runtime.get('goal_contract', {}).get('original_goal'), workflow=runtime)
+                    if replay:
+                        source['cli_verification'] = replay
         if not calls and not native_sources and not source_gaps:
             return None
         workflow_status=None
@@ -1658,6 +1669,11 @@ class Session:
                                      'plot_result_code', 'generate_scientific_report', 'generate_result_figures'}
                 for node in nodes)
         )
+        if initial and not complete_gas_scope and within_goal and not covered_gases:
+            # A declared gas may belong solely to an existing measurement
+            # table joined with a newly requested, gas-independent pore job.
+            from .supplied_gas_scope import supplied_gas_join
+            complete_gas_scope = supplied_gas_join(self.goal_contract, nodes, conversation_root)
         plan_authorized = self.goal_contract.execution_authorized or (
             self.goal_contract.execution_mode in {'read_only', 'prepare_only'} and non_submission_plan
         )

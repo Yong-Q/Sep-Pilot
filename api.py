@@ -1661,7 +1661,8 @@ async def _gate_answer_delivery(conv, turn_uid, query, result, *, revision_of=No
                 if not current():
                     return None
                 if corrected and corrected != result and await asyncio.to_thread(sources_unchanged, draft["sources"]):
-                    revised = await asyncio.to_thread(make_event, query, corrected)
+                    from agents.revision_proofs import revised_event
+                    revised = await asyncio.to_thread(revised_event, make_event, query, corrected, event)
                     from agents.answer_delivery import source_references
                     if (current() and revised and not revised["payload"].get("source_gaps")
                             and set(draft["sources"]) <= set(source_references(revised))):

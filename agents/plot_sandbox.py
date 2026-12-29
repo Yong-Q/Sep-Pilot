@@ -333,7 +333,10 @@ def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeo
             if minimum is not None and (kind!='csv' or type(minimum) is not int or not 0<=minimum<=50000):raise ValueError('invalid minimum CSV rows')
     if not out.is_relative_to(root) or out==root:raise ValueError('plot directory must be new and session-owned')
     if not isinstance(script,str) or not 0<len(script.encode())<=65536:raise ValueError('bounded Python script required')
-    compile(script,'script.py','exec')
+    # Let the isolated data child parse the program. Its bounded syntax
+    # diagnostic is eligible for the same source-bound retry as runtime errors.
+    if _mode == 'plot':
+        compile(script,'script.py','exec')
     if type(timeout_seconds)is not int or not 1<=timeout_seconds<=60:raise ValueError('timeout must be integer 1..60 seconds')
     if bool(input_tables)==bool(input_files):raise ValueError('choose exactly one input_tables or input_files source set')
     descriptors=input_files if input_files is not None else input_tables

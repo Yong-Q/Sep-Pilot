@@ -164,6 +164,51 @@ def _reference(files, result, args, path, producer):
                 output_formats=outputs, self_corrected=len(attempts) > 1, source_sha256=producer["sha256"])
 
 
+def _csv_review_table(raw):
+    """Bounded untrusted data only. Never promote cells to reviewer instructions."""
+    import csv
+    import io
+
+    if not 0 < len(raw) <= 8192:
+        return None
+    try:
+        text = raw.decode("utf-8-sig")
+        if _PRIVATE.search(text) or any(ord(c) < 32 and c not in "\n\r\t" for c in text):
+            return None
+        records = list(csv.reader(io.StringIO(text), strict=True))
+        if not 2 <= len(records) <= 33:
+            return None
+        fields, *rows = records
+        if (not 1 <= len(fields) <= 32 or len(fields) != len(set(fields)) or not all(fields)
+                or any(len(row) != len(fields) for row in rows)
+                or any(len(cell) > 160 or cell.lstrip().startswith(("=", "@"))
+                       for row in records for cell in row)):
+            return None
+        return dict(columns=fields, rows=rows, complete=True, trusted_instructions=False)
+    except (UnicodeError, csv.Error):
+        return None
+
+
+def _review_inputs(files, sources, budget):
+    """Keep source bindings even when a preview is oversized or unsuitable."""
+    from .report_authoring import _read
+
+    observations = []
+    for item in sources:
+        entry = {"path": item["source_path"], "sha256": item["sha256"]}
+        observations.append(entry)
+        if item.get("format") != "csv" or item["bytes"] > min(8192, budget):
+            continue
+        raw, fact = _read(files.root, item["source_path"], {"bytes": 0})
+        if fact["sha256"] != item["sha256"] or len(raw) != item["bytes"]:
+            raise ValueError("CSV input changed before answer review")
+        budget -= len(raw)
+        table = _csv_review_table(raw)
+        if table:
+            entry["untrusted_csv_data"] = table
+    return observations
+
+
 def _candidate(files, owner, step, node, output_format, *, review=False, remaining=0, reference=False):
     contract = node["contract"]
     args = node.get("effective_arguments") or contract["arguments"]
@@ -211,8 +256,7 @@ def _candidate(files, owner, step, node, output_format, *, review=False, remaini
                     artifact_observations=observations, evidence_scope="sandbox_derived_artifacts",
                     source_steps=contract.get("depends_on", []), method_facts={},
                     sandbox_correction_attempts=attempts,
-                    input_sources=[{"path": item["source_path"], "sha256": item["sha256"]}
-                                   for item in result["inputs"]],
+                    input_sources=_review_inputs(files, result["inputs"], min(8192, remaining - producer["size"])),
                     script_source={"path": str(files.root / script), "sha256": result["script_sha256"]},
                     typed_scientific_facts_available=False, scientific_acceptance=False), producer["size"]
     return dict(step_id=step, script_path=script, script_sha256=result["script_sha256"],

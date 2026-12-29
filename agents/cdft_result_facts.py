@@ -122,6 +122,48 @@ def _minimization_trace(text, total_density):
     }
 
 
+def mixture_trace(text, gases, total_density):
+    """Observe complete ordered component rows. Never promote a plateau to convergence."""
+    if not 2 <= len(gases) <= 64 or len(set(gases)) != len(gases):
+        return None
+    started = ended = False
+    count = tail = 0
+    for line in io.StringIO(text):
+        token = line.strip()
+        if token.casefold() == 'start minimization':
+            if started:
+                return None
+            started = True
+            continue
+        if not token or not started:
+            continue
+        row = token.split(None, len(gases))
+        if any(v.casefold().lstrip('+-') in ('nan','inf','infinity') for v in row):
+            return None
+        if not _PRINTED_SCALAR.fullmatch(row[0]):
+            ended = True
+            continue
+        if (ended or count >= 100000 or len(row) != len(gases)
+                or any(len(v)>64 or not _PRINTED_SCALAR.fullmatch(v) for v in row)):
+            return None
+        values = tuple(map(float,row))
+        if not all(math.isfinite(v) and v >= 0 for v in values):
+            return None
+        if count == 0:
+            first = row
+        tail = tail + 1 if count and previous == values else 1
+        previous = values
+        last = row
+        count += 1
+    if count < 2:
+        return None
+    return dict(samples=count, component_order=list(gases), first_printed=first, last_printed=last,
+                equal_tail_samples=tail, last_sum_matches_total_density=None if total_density is None
+                else math.isclose(sum(previous),total_density,rel_tol=1.1e-5),
+                scope='Consecutive equal printed component vectors describe display precision only. '
+                      'No optimizer or grid convergence follows from these values.')
+
+
 def _outputs(data,gases):
     lines=data.decode('utf-8',errors='replace').splitlines();values={};active=False
     for line in lines:
@@ -287,7 +329,8 @@ def inspect_cdft_quality(work_dir, *, owned_root, gases, expected_materials, job
             except (ValueError,TypeError) as error:item['errors'].append('execution receipt: '+str(error))
         if item['errors']:item['native_convergence']=None;item['technical_completion']=False if item['technical_completion'] is True else item['technical_completion']
         elif log and item['output_valid']:
-            trace = _minimization_trace(text, item['output_facts'].get('total_density_molec_A3'))
+            total = item['output_facts'].get('total_density_molec_A3')
+            trace = _minimization_trace(text, total) if len(gases)==1 else mixture_trace(text, gases, total)
             if trace:
                 item['minimization_trace'] = trace
     items=list(report['materials'].values())

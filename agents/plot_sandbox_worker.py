@@ -170,7 +170,22 @@ def secure_child(root,timeout,ready,mode='plot'):
     sys.argv = ['/code/script.py']
     if hasattr(sys, 'orig_argv'):
         sys.orig_argv = [sys.executable, *sys.argv]
-    runpy.run_path('/code/script.py',run_name='__main__')
+    if mode == 'plot':
+        runpy.run_path('/code/script.py', run_name='__main__')
+        return
+    # Syntax diagnostics can echo source text, literal values or file paths.
+    # The authorized correction agent already has the exact generated script.
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', SyntaxWarning)
+        try:
+            runpy.run_path('/code/script.py', run_name='__main__')
+        except SyntaxError as error:
+            kind = 'IndentationError' if isinstance(error, IndentationError) else 'SyntaxError'
+            line = error.lineno if type(error.lineno) is int and 0 < error.lineno <= 65536 else 0
+            column = error.offset if type(error.offset) is int and 0 < error.offset <= 65536 else 0
+            print(f'{kind}: invalid Python at line {line}, column {column}', file=sys.stderr, flush=True)
+            os._exit(1)
 
 
 def main(stage,timeout,mode='plot'):

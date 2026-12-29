@@ -197,10 +197,20 @@ def _native_reader_notices(events, runtime, delivery, workflow):
             or (delivery['username'], delivery['conv_id']) != (runtime['username'], runtime['conv_id'])):
         return {}
     sources = dict(delivery['sources'])
+    if len(sources) != len(delivery['sources']):
+        return {}
     producers = set()
+    bindings = {}
     for binding in delivery['native_bindings']:
         step = binding['step_id']
         node = nodes[step]
+        if step in bindings:
+            if binding != bindings[step]:
+                return {}
+            continue
+        bindings[step] = binding
+        if node['contract'].get('tool') == 'analyze_gcmc_screening':
+            continue
         dossier = node['validation_dossier']
         if (step in producers or node['phase'] != 'finish' or node['tool_returned'] is not True
                 or node['jobs_confirmed_terminal'] is not True or not node['job_ids']
@@ -215,29 +225,34 @@ def _native_reader_notices(events, runtime, delivery, workflow):
                 or binding['dossier_call_id'] not in node['node_verification']['evidence_call_ids']):
             return {}
         producers.add(step)
-    readers = {}
-    for step, node in nodes.items():
-        if step in producers:
-            continue
-        contract = node['contract']
-        if contract['tool'] != 'read_file' or len(contract['depends_on']) != 1:
-            return {}
-        parent = contract['depends_on'][0]
-        path = contract['arguments']['path']
-        call, ref, result = node['evidence_call'], node['result_ref'], node['result']
-        if (parent not in producers or path not in nodes[parent]['artifacts'] or path not in sources
-                or node['phase'] != 'finish' or node['tool_returned'] is not True or not node['token']
-                or node['execution_plan_version'] != version or node['origin_goal_version'] != goal['version']
-                or node.get('job_ids') or node.get('attempt_id') or node.get('artifacts')
-                or call['failed'] is not False or call['tool'] != 'read_file'
-                or call['params'] != contract['arguments'] or call['call_id'] != ref['call_id']
-                or call['evidence_path'] != ref['evidence_path'] or result['path'] != path
-                or result.get('error') or result['truncated'] is not False or result['offset'] != 0
-                or hashlib.sha256(result['content'].encode()).hexdigest() != sources[path]
-                or hashlib.sha256(json.dumps(result, ensure_ascii=False, default=str).encode()).hexdigest()
-                   != call['result_sha256']):
-            return {}
-        readers[step] = node
+    gcmc_exports = len(bindings) > len(producers)
+    if gcmc_exports:
+        from .gcmc_notices import linked_exports
+        readers = linked_exports(nodes, producers, bindings, sources, goal)
+    else:
+        readers = {}
+        for step, node in nodes.items():
+            if step in producers:
+                continue
+            contract = node['contract']
+            if contract['tool'] != 'read_file' or len(contract['depends_on']) != 1:
+                return {}
+            parent = contract['depends_on'][0]
+            path = contract['arguments']['path']
+            call, ref, result = node['evidence_call'], node['result_ref'], node['result']
+            if (parent not in producers or path not in nodes[parent]['artifacts'] or path not in sources
+                    or node['phase'] != 'finish' or node['tool_returned'] is not True or not node['token']
+                    or node['execution_plan_version'] != version or node['origin_goal_version'] != goal['version']
+                    or node.get('job_ids') or node.get('attempt_id') or node.get('artifacts')
+                    or call['failed'] is not False or call['tool'] != 'read_file'
+                    or call['params'] != contract['arguments'] or call['call_id'] != ref['call_id']
+                    or call['evidence_path'] != ref['evidence_path'] or result['path'] != path
+                    or result.get('error') or result['truncated'] is not False or result['offset'] != 0
+                    or hashlib.sha256(result['content'].encode()).hexdigest() != sources[path]
+                    or hashlib.sha256(json.dumps(result, ensure_ascii=False, default=str).encode()).hexdigest()
+                       != call['result_sha256']):
+                return {}
+            readers[step] = node
     covered = {}
     for event in events:
         payload = event.get('payload') or {}
@@ -246,9 +261,21 @@ def _native_reader_notices(events, runtime, delivery, workflow):
             continue
         node = readers[step]
         receipt = event.get('supervisor_receipt') or {}
+        # Only an explicitly passing, already completed GCMC review can
+        # contain reminders about these same, now delivered reader results.
+        # Include the entire receipt in the proof to detect later changes.
+        suggestions = receipt.get('suggested_changes')
+        reviewed_reminder = (
+            gcmc_exports and receipt.get('next_action') == 'verified_complete'
+            and (receipt.get('scientific_review') or {}).get('passed') is True
+            and isinstance(suggestions, list) and 0 < len(suggestions) <= len(readers)
+            and all(isinstance(row, dict) and set(row) == {'step_id', 'action'}
+                    and row['step_id'] in readers and isinstance(row['action'], str)
+                    and readers[row['step_id']]['contract']['tool'] == 'read_file'
+                    for row in suggestions))
         if (payload.get('requires_user') or payload.get('error') or payload.get('failure_recovery')
                 or payload.get('attempt_id') or payload.get('job_ids') or payload.get('suggested_changes')
-                or receipt.get('requires_user') or receipt.get('suggested_changes')
+                or receipt.get('requires_user') or (suggestions and not reviewed_reminder)
                 or receipt.get('next_action') not in (None, 'verified_complete')
                 or (receipt.get('scientific_review') or {}).get('passed') is False
                 or event.get('main_chat') in ('waiting_user', 'obsolete', 'processing')
@@ -259,7 +286,8 @@ def _native_reader_notices(events, runtime, delivery, workflow):
                 or payload.get('correlation_token') != node['token'] or payload.get('result_ref') != node['result_ref']
                 or payload.get('evidence_call') != node['evidence_call']):
             continue
-        covered[event['event_id']] = digest([event['kind'], payload])
+        proof = [event['kind'], payload, receipt] if gcmc_exports else [event['kind'], payload]
+        covered[event['event_id']] = digest(proof)
     return covered
 
 

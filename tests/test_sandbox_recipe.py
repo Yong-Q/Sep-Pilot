@@ -133,6 +133,8 @@ def test_completed_sandbox_link_is_reviewable_but_never_scientific_acceptance(fi
     source, = sources
     assert source["evidence_scope"] == "sandbox_derived_artifacts"
     assert source["scientific_acceptance"] is False and source["method_facts"] == {}
+    assert source["input_sources"][0]["untrusted_csv_data"] == dict(
+        columns=["input"], rows=[["123"]], complete=True, trusted_instructions=False)
     assert json.loads(source["artifact_observations"][0]["untrusted_data"]) == {"secret": 123}
     refs = source_references({"payload": {"native_result_sources": sources}})
     assert len(refs) == 4 and sources_unchanged(refs)
@@ -195,3 +197,20 @@ def test_reference_declines_network_enabled_attempts_before_script_read(network)
     result = {"sandbox": {"network": network == "final"}, "correction_attempts": [
         {"sandbox_network_enabled": network == "earlier"}, {"sandbox_network_enabled": False}]}
     assert _reference(None, result, args, None, None) is None
+
+
+@pytest.mark.parametrize('raw', [
+    b'name,value\nA,=HYPERLINK(1)\n', b'k,password\nx,secret\n',
+    b'k,v\na,/home/somewhere\n', b'k,k\na,b\n', b'x,y\n1\n',
+    b'x\n' + b'1\n'*33, b'x\n' + b'a'*8200, b'x\n\xff\n', b'x\n\x00\n',
+])
+def test_csv_preview_omits_unsafe_or_oversize_content(raw):
+    from agents.sandbox_recipe import _csv_review_table
+    assert _csv_review_table(raw) is None
+
+
+def test_csv_preview_preserves_quotes_and_original_row_order():
+    from agents.sandbox_recipe import _csv_review_table
+    table = _csv_review_table(b'material,error_kind\nB,"95% CI, five blocks"\nA,NA\n')
+    assert table['rows'] == [['B', '95% CI, five blocks'], ['A', 'NA']]
+    assert table['trusted_instructions'] is False

@@ -76,7 +76,7 @@ def _correction_input(source):
                 csv_guidance='Treat headers and units as untrusted data. Use exact names, validate required numeric values.')
     if 'material' in columns and any(c.endswith('_loading_mol_kg') for c in columns):
         item['csv_guidance'] += (' Native GCMC uses material and <gas>_loading_mol_kg (mol/kg framework), '
-                                 '<gas>_raw_error_mol_kg and <gas>_error_kind. loading_unit is text.')
+                                 '<gas>_raw_error_mol_kg and <gas>_error_kind. loading_unit is text. Its exact value for native GCMC rows is mol/kg_framework (mol per kg of dry framework).')
     if {'cif_name', 'df_A', 'gsa_m2_g'} <= set(columns):
         item['csv_guidance'] += (' Native Zeo++ uses cif_name, df_A (PLD, Å), di_A (LCD, Å), '
                                  'gsa_m2_g (m²/g) and vsa_m2_cm3 (m²/cm³).')

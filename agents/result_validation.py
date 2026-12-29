@@ -622,7 +622,7 @@ def _identity(node: dict[str, Any], attempt_id: str, inventory: dict[str, Any]) 
     if (node.get('contract') or {}).get('tool') == 'run_cdft':
         payload['cdft_completion_policy_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_md_optimize':
-        payload['md_completion_policy_version'] = 1
+        payload['md_completion_policy_version'] = 3
         receipt = node.get('result') or {}
         payload['md_production_steps'] = (receipt.get('stage_budgets') or {}).get('production_steps')
         payload['md_allocated_cpus'] = (node.get('resource_allocation') or {}).get('cpus')
@@ -665,6 +665,15 @@ def build_validation_dossier(node: dict[str, Any], attempt_id: str, evidence_roo
                              limits: ValidationLimits | None = None) -> dict[str, Any]:
     limits = limits or ValidationLimits()
     root = _result_root(node)
+    if (node.get('contract') or {}).get('tool') == 'run_md_optimize':
+        # Recall remote writer leases together *before* recording source
+        # metadata. A nonblocking EAGAIN is not a missing MD result.
+        from .workload_budget import recall_observations
+        paths = [root / name for name in ('md_result.json', 'thermo_history.json', 'solver.log')]
+        structure = (node.get('result') or {}).get('expected_structure_path')
+        if isinstance(structure, str) and Path(structure).parent == root:
+            paths.append(Path(structure))
+        recall_observations(root, paths)
     inventory = _inventory(root, limits, owned_root=Path(evidence_root).absolute().parent,
                            expected_outputs=(node.get("contract") or {}).get("expected_outputs") or [])
     evidence_call_id = _identity(node, attempt_id, inventory)

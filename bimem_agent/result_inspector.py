@@ -193,11 +193,25 @@ def _read_local_md_file(root: Path, name: str, limit: int):
                 raise ValueError('MD artifact changed before reading')
             raw = stream.read(limit + 1)
             after = os.fstat(stream.fileno())
-        linked = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        for observed in (after, linked):
-            if (not os.path.samestat(before, observed) or observed.st_size != len(raw)
-                    or len(raw) != before.st_size or observed.st_mtime_ns != before.st_mtime_ns):
+            linked = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if (len(raw) != before.st_size or any(not os.path.samestat(before, observation)
+                    or observation.st_size != len(raw) for observation in (opened, after, linked))):
                 raise ValueError('MD artifact changed while reading')
+            # A first open can refresh the NFS timestamp of a completed
+            # producer file. Re-read the same descriptor once, accepting
+            # only an identical byte sequence during a stable observation.
+            def stamp(info):
+                return info.st_mtime_ns, info.st_ctime_ns
+            if any(stamp(info) != stamp(before) for info in (opened, after, linked)):
+                stable = os.fstat(stream.fileno())
+                stream.seek(0)
+                repeated = stream.read(limit + 1)
+                final = os.fstat(stream.fileno())
+                visible = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if (repeated != raw or any(not os.path.samestat(before, info)
+                        or info.st_size != len(raw) or stamp(info) != stamp(stable)
+                        for info in (stable, final, visible))):
+                    raise ValueError('MD artifact changed while reading')
     finally:
         os.close(directory)
     return raw, {'path': str(root / name), 'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw)}

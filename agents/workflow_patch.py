@@ -123,24 +123,34 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
         return value
 
     def sandbox_path(path, consumer):
-        # cDFT owns a single managed result. Its actual timestamped path is
-        # rebound only after receipt and checksum verification at execution.
-        match = re.fullmatch(r'\{([^{}]+)\.(output_dir|job_work_dir)\}/results\.csv', path)
+        # The collected table and per-material diagnostics share a managed
+        # anchor. Only the table may use a custom output file. Actual run
+        # paths still require a receipt and checksum at execution.
+        from .workflow_input_contracts import cdft_material_artifact
+        match = re.fullmatch(r'\{([^{}]+)\.(output_dir|job_work_dir)\}/(.*)', path)
         if match and consumer.get('tool') == 'run_analysis_sandbox':
             source = match[1]
             producer = nodes.get(source) or {}
             args = producer.get('arguments') or {}
             if (producer.get('tool') == 'run_cdft' and isinstance(args, dict)
                     and args.get('action', 'pipeline') in ('pipeline', 'submit')):
+                suffix = Path(match[3])
+                if (str(suffix) != match[3] or '{' in match[3] or '}' in match[3]
+                        or (suffix != Path('results.csv') and not cdft_material_artifact(suffix))):
+                    raise WorkflowContractError('unsupported managed cDFT input path', {
+                        'step_id': consumer.get('step_id'), 'source_step': source,
+                        'next_action': f'Use {{{source}.job_work_dir}}/results.csv or '
+                                       f'{{{source}.job_work_dir}}/input_dir/<material>/solver.log '
+                                       '(also output.dat, input.dat, hr.dat, execution.json).'})
                 if source not in (consumer.get('depends_on') or []):
                     raise WorkflowContractError('cDFT result requires a direct sandbox dependency', {
                         'step_id': consumer.get('step_id'), 'source_step': source,
                         'next_action': f'Add {source} to depends_on and use {{{source}.job_work_dir}}/results.csv.'})
-                if isinstance(args.get('output'), str) and args['output']:
+                if suffix == Path('results.csv') and isinstance(args.get('output'), str) and args['output']:
                     return resolve(args['output'], producer)
                 base = args.get('job_work_dir') or _cdft_work_dir(conversation_root, source)
                 if isinstance(base, str):
-                    return str(Path(resolve(base, producer)) / 'results.csv')
+                    return str(Path(resolve(base, producer)) / suffix)
         return resolve(path, consumer)
 
     # Multiple passes let an upstream argument itself contain {session}.
