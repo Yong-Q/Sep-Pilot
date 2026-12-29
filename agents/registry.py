@@ -26,6 +26,7 @@ from .config import AgentConfig, get_config
 from .ml_templates import build_ml_template, plan_active_learning, native_dataset_planner_mismatch
 from typing import Any, Callable, Dict, List, Optional
 from .output_contract import OUTPUT_SCHEMA
+from . import pore_schema
 from .native_timing import timed_native, timed_phase, timed_call
 
 DEPENDENCY_SCHEMA = {
@@ -385,6 +386,9 @@ class ToolRegistry:
                                    'No tool was executed. If none fits, report the capability gap.'}
         result={'ok': True, 'read_only': True, **copy.deepcopy(tool.to_claude_schema()),
                 'note': 'Schema discovery is not permission to execute; assigned agent capability and argument guards still apply.'}
+        if name == 'run_pore_analysis':
+            result['output_csv_columns'] = dict(all=dict(pore_schema.FIELDS),
+                diameters={k: pore_schema.FIELDS[k] for k in pore_schema.DIAMETERS})
         if name in {'run_bash','write_file'} and self.get('run_analysis_sandbox'):
             alternate=self.get('run_analysis_sandbox')
             result['related_capabilities']=[{'name':alternate.name,'description':alternate.description,
@@ -3356,7 +3360,7 @@ _SCHEMAS = {
         },
     },
     "run_pore_analysis": {
-        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。执行器固定使用高精度 -ha；properties=all 时 -sa 和 -volpo 的通道半径、探针半径均为 probe_radius，每种结构分别使用 n_samples。提交脚本、完成标记和实际计算参数由验收器核对。-res 同时返回 LCD (Di) 和 PLD (Df)，CSV 按 cif_name 标识材料，df_A 为 PLD (Å)，di_A 为 LCD (Å)，gsa_m2_g 为质量比表面积 (m²/g)，vsa_m2_cm3 为体积比表面积 (m²/cm³)。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），系统自动监控，完成后用 inspect_workflow_result 核对原始文件及 CSV。批量CIF时仍是单job（内部xargs并行）。",
+        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。执行器固定使用高精度 -ha；properties=all 时 -sa 和 -volpo 的通道半径、探针半径均为 probe_radius，每种结构分别使用 n_samples。提交脚本、完成标记和实际计算参数由验收器核对。-res 同时返回 LCD (Di) 和 PLD (Df)，CSV 按 cif_name 标识材料，df_A 为 PLD (Å)，di_A 为 LCD (Å)，gsa_m2_g 为质量比表面积 (m²/g)，vsa_m2_cm3 为体积比表面积 (m²/cm³)。完整输出和单位见 output_csv。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），系统自动监控，完成后用 inspect_workflow_result 核对原始文件及 CSV。批量CIF时仍是单job（内部xargs并行）。",
         "schema": {
             "type": "object",
             "properties": {
@@ -3372,7 +3376,7 @@ _SCHEMAS = {
                     "description":"Choose diameters for LCD, PLD or Dif and calculations using only these diameters. Runs -ha -res alone without sampling. Choose all (default) for any surface, density, accessible volume or void fraction request."},
                 "probe_radius": {"type": "number", "description": "探针半径 Å（默认1.525=He；CO2 用 1.65）"},
                 "n_samples": {"type": "integer", "description": "MC 采样数（默认 5000）"},
-                "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）"},
+                "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）。diameters 只含前四列。all 完整列名和单位为 " + pore_schema.description()},
             },
         },
     },

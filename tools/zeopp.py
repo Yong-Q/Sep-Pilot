@@ -324,7 +324,7 @@ def submit_pore_analysis(
 
 
 # 自包含的 CSV 收集脚本（解析 .res/.sa/.volpo）
-PORE_COLUMNS = tuple('cif_name,di_A,df_A,dif_A,density_g_cm3,vsa_m2_cm3,gsa_m2_g,pore_vol_cm3_g,void_fraction'.split(','))
+from agents.pore_schema import PORE_COLUMNS
 _COLLECT_CSV_PY = r'''
 import os, sys, glob
 

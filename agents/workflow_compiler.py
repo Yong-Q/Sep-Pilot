@@ -666,15 +666,14 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                         if (upstream.get('tool') != 'run_pore_analysis'
                                 or upstream.get('arguments', {}).get('output_csv') != str(path)):
                             continue
-                        from .registry import _load_sdk_zeopp
-                        columns = _load_sdk_zeopp().PORE_COLUMNS
-                        if upstream.get('arguments', {}).get('properties') == 'diameters':
-                            columns = columns[:4]
+                        from .pore_schema import DIAMETERS, PORE_COLUMNS, description
+                        columns = (DIAMETERS if upstream.get('arguments', {}).get('properties') == 'diameters'
+                                   else PORE_COLUMNS)
                         if not set(source['units']).issubset(columns):
                             raise WorkflowContractError('CSV units reference unknown producer columns', {
                                 'step_id': step_id, 'executed': False, 'contract_code': 'sandbox_csv_units',
                                 'columns': list(columns),
-                                'next_action': 'Use exact producer headers. PLD is df_A, LCD is di_A, and gravimetric area is gsa_m2_g.'})
+                                'next_action': 'Use exact producer headers. ' + description(columns)})
                 if (isinstance(source.get('units'), dict) and source['units'] and path.suffix.lower() == '.csv' and path.is_file()
                         and path.stat().st_size <= 8 * 1024 * 1024):
                     from .ml_dataset import read_owned

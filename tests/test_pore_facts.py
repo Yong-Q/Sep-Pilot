@@ -75,3 +75,19 @@ def test_link_only_export_carries_the_precise_native_input():
         other = dict(table,result=dict(inputs=[dict(entry,**{field:'other'})]))
         assert not consumed_pore_steps(other,nodes)
     assert not consumed_pore_steps(dict(table,status='pending'),nodes)
+
+
+def test_csv_schema_and_repair_expose_the_same_native_units():
+    from agents.pore_schema import PORE_COLUMNS, DIAMETERS
+    from agents.registry import _load_sdk_zeopp, _build_default_registry
+    from agents.sandbox_self_correction import _correction_input
+    schema = _build_default_registry().tool_schema('run_pore_analysis')
+    assert tuple(schema['output_csv_columns']['all']) == PORE_COLUMNS == _load_sdk_zeopp().PORE_COLUMNS
+    assert tuple(schema['output_csv_columns']['diameters']) == DIAMETERS
+    description = schema['input_schema']['properties']['output_csv']['description']
+    full = _correction_input(dict(format='csv',columns=list(PORE_COLUMNS)))['csv_guidance']
+    short = _correction_input(dict(format='csv',columns=list(DIAMETERS)))['csv_guidance']
+    for key in PORE_COLUMNS:
+        assert key in full and key in description
+    assert 'POAV_cm^3/g' in full and 'POAV_cm^3/g' in description
+    assert 'pore_vol_cm3_g' not in short
