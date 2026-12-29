@@ -60,7 +60,7 @@ def producer_evidence(root, owner, step, tool, params, result):
             'evidence_path': str(root / 'evidence' / (call['call_id']+'.json'))}
 
 
-def source_fixture(root, project, contract=None):
+def source_fixture(root, project, contract=None, *, thermo_only=False):
     root.mkdir(parents=True, exist_ok=True)
     work = root / 'native-md'; work.mkdir()
     input_cif = root / 'input.cif'; input_cif.write_text(cif(10))
@@ -72,9 +72,15 @@ def source_fixture(root, project, contract=None):
              'energy': 3, 'stage_steps_source': 'solver.log stage-delimited native Loop time summaries',
              'actual_steps': {'warmup': 0, 'equilibration': 0, 'production': 20, 'total': 20},
              'equilibration_verified': False}
+    if thermo_only:
+        args['thermo_only'] = True
+        value.update(thermo_only=True, output_cif='')
     result_json = work / 'md_result.json'; result_json.write_text(json.dumps(value))
     receipt = {'submitted': True, 'job_id': '42', 'work_dir': str(work), 'output_dir': str(work),
                'result_json_path': str(result_json), 'expected_structure_path': str(output_cif)}
+    if thermo_only:
+        receipt.pop('expected_structure_path')
+        receipt['thermo_only'] = True
     owner = {'username': root.parent.name, 'conv_id': root.name}
     key = RecoveryGate().key('run_md_optimize', args, 1, 'md', str(project))
     source = {'contract': contract or {'step_id': 'md', 'agent': 'adsorption', 'tool': 'run_md_optimize',
@@ -93,9 +99,9 @@ def source_fixture(root, project, contract=None):
 
 
 @pytest.fixture
-def md_case(tmp_path):
+def md_case(tmp_path, request):
     root = tmp_path / 'runs/demo-user/demo-case'
-    source, owner = source_fixture(root, tmp_path)
+    source, owner = source_fixture(root, tmp_path, thermo_only=getattr(request, 'param', False))
     target = {'contract': {'step_id': 'report', 'agent': 'communicator', 'tool': 'generate_scientific_report',
         'arguments': {'source_steps': ['md'], 'output_path': str(root / 'report.md'), 'title': 'Native MD'},
         'depends_on': ['md']}, 'status': 'running', 'token': 'report-token'}
@@ -309,3 +315,12 @@ def test_md_timestamp_drift_requires_native_byte_identity(md_case):
     source.pop("validation_dossier")
     with pytest.raises(ValueError, match="changed since its accepted producer artifact"):
         packet(md_case)
+
+
+@pytest.mark.parametrize('md_case', [True], indirect=True)
+def test_thermo_only_packet_keeps_log_without_inferring_output_from_nearby_cif(md_case):
+    data = packet(md_case)
+    assert sum(t.get('format') == 'native_thermo' for t in data['tables']) == 7
+    roles = [t['rows'][0]['structure_role'] for t in data['tables'] if t.get('format') == 'native_cif_geometry']
+    assert roles == ['configured_input']
+    assert 'No final CIF' in str(data['sources'])

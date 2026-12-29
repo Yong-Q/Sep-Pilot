@@ -88,6 +88,7 @@ SKILLS = {
         'Check configured LAMMPS and MPI, force field and ensembles. Use the DAG for submission. '
         'The resource agent applies authenticated Slurm constraints separately and sets MPI ranks from allocated CPUs. '
         'Keep scheduler settings out of run_md_optimize arguments. Inspect the allocation receipt rather than backend code. '
+        'For MD thermodynamic series alone select thermo_only=true. Keep CIF export for geometry or structure consumers. '
         'Read the production block of thermo_history.json separately from minimization and final run 0. '
         'Thermo samples are not integration counts or unwrapped coordinates for guest MSD.'),
     'xtb-optimize': _skill('xTB|GFN1|GFN2|半经验优化', 'run_xtb_optimize inspect_runtime',

@@ -84,3 +84,15 @@ def test_md_schema_exposes_outputs_and_rejects_cross_session_directory(tmp_path,
         assert not capture_submission
     finally:
         clear_context()
+
+
+def test_thermodynamics_only_preserves_mpi_and_does_not_promise_a_cif(capture_submission):
+    args = dict(cif_path='/shared/unit.cif', thermo_only=True)
+    assert not registry._exec_md_optimize(args)['submitted']
+    assert not capture_submission
+    receipt = registry._exec_md_optimize(dict(args, mode='md', temperature=308))
+    params = parameters(capture_submission[0])
+    assert params['skip_convert'] is True and params['n_procs'] == 4
+    assert receipt['thermo_only'] and 'expected_structure_path' not in receipt
+    assert receipt['result_json_path'].endswith('/md_result.json')
+    assert 'thermo_only' in registry.get_registry().get('run_md_optimize').input_schema['properties']

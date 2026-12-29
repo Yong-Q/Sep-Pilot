@@ -324,6 +324,8 @@ class ToolRegistry:
         if params.get('gas') and params.get('gases'):
             issues.append('gas and gases are mutually exclusive; do not specify two competing gas scopes')
         if name == 'run_md_optimize':
+            if params.get('thermo_only') and params.get('mode') != 'md':
+                issues.append('thermo_only requires mode=md')
             if str(params.get('force_field', '')).upper().startswith('OPLS'):
                 issues.append('OPLS Towhee assets are discoverable but no Towhee→lammps-interface OPLS adapter is implemented; resolve atom typing/charges and conversion before submission. Never substitute UFF silently.')
             if params.get('mode', 'single') == 'md' and params.get('temperature') is None:
@@ -1091,6 +1093,9 @@ def _exec_md_optimize(p: Dict[str, Any]) -> Any:
     cif_path = p.get("cif_path", "")
     mode = p.get("mode", "single")
     stage_budgets = None
+    thermo_only = p.get('thermo_only', False)
+    if type(thermo_only) is not bool or (thermo_only and mode != 'md'):
+        return {'submitted': False, 'executed': False, 'error': 'thermo_only requires an MD run'}
     for name, minimum in (('warmup_steps', 0), ('equilibration_steps', 0), ('production_steps', 1)):
         if name in p and (mode != 'md' or not isinstance(p[name], int) or isinstance(p[name], bool) or p[name] < minimum):
             return {'submitted':False, 'executed':False, 'error':name + ' requires mode=md and an integer >= ' + str(minimum)}
@@ -1131,6 +1136,8 @@ def _exec_md_optimize(p: Dict[str, Any]) -> Any:
                       mpi_executable=runtime.get('mpi_executable') or 'mpirun',
                       interface_executable=runtime.get('interface_executable') or 'lammps-interface',
                       library_path=runtime.get('library_path') or '', **options)
+    if thermo_only:
+        parameters['skip_convert'] = True
     runner = config.project_root / 'tools' / 'md_runtime.py'
     python = runtime.get('python') or sys.executable
     command = f"""set -euo pipefail
@@ -1159,6 +1166,9 @@ echo 'LAMMPS calculation completed'
         "trajectory_path": None,
         "warning": "This wrapper does not insert guest molecules or emit an unwrapped trajectory; it cannot support a guest diffusion coefficient or MSD node.",
     })
+    if thermo_only:
+        result.pop('expected_structure_path')
+        result['thermo_only'] = True
     if stage_budgets is not None:
         result['stage_budgets'] = stage_budgets  # Expected budget, never claimed completed steps.
     _register_jobwatch(result, tool='run_md_optimize')
@@ -3404,7 +3414,7 @@ _SCHEMAS = {
         },
     },
     "run_md_optimize": {
-        "description": "Submit SLURM LAMMPS framework geometry minimization (single, default) or framework NPT relaxation (md, explicit temperature required). The DAG scheduler applies authenticated user constraints for partition, node, CPUs and memory separately. The MPI launcher uses the reviewed CPU count as its rank count. Do not add Slurm fields to tool arguments. Use optional session-owned output_dir to compile output contracts; default is session/md. An existing nonempty directory is preserved and a fresh attempt_* child is used; the receipt gives the actual output_dir. Expected structure: output_dir/<input_stem>_opt.cif for single or <input_stem>_md.cif for md. output_dir/md_result.json contains success, energy and output_cif; solver.log and interface inputs establish native energy units. Receipt result_json_path and expected_structure_path describe expected locations, not completed artifacts: verify the job and result JSON before delivery. This wrapper does NOT insert guest molecules and does NOT emit an unwrapped trajectory, so it cannot support guest diffusion/MSD. Explicit warmup_steps/equilibration_steps may be zero to skip integration; production_steps is positive and overrides duration-derived production steps. Omitted warmup/equilibration retain 40000/20000 steps. Three preliminary minimizations remain explicit. A short run verifies the interface, not physical equilibration. Actual steps require native stage summaries in md_result.json. For thermodynamic time series, read output_dir/thermo_history.json if present; select the production block only, verify native_steps and native_mpi_tasks against solver.log, and distinguish sample rows from integration steps. Unknown arguments such as gas are rejected.",
+        "description": "Submit SLURM LAMMPS framework geometry minimization (single, default) or framework NPT relaxation (md, explicit temperature required). The DAG scheduler applies authenticated user constraints for partition, node, CPUs and memory separately. The MPI launcher uses the reviewed CPU count as its rank count. Do not add Slurm fields to tool arguments. Use optional session-owned output_dir to compile output contracts; default is session/md. An existing nonempty directory is preserved and a fresh attempt_* child is used; the receipt gives the actual output_dir. With thermo_only=true no CIF is exported. Otherwise expected structure: output_dir/<input_stem>_opt.cif for single or <input_stem>_md.cif for md. output_dir/md_result.json contains success, energy and output_cif; solver.log and interface inputs establish native energy units. Receipt result_json_path and expected_structure_path describe expected locations, not completed artifacts: verify the job and result JSON before delivery. This wrapper does NOT insert guest molecules and does NOT emit an unwrapped trajectory, so it cannot support guest diffusion/MSD. Explicit warmup_steps/equilibration_steps may be zero to skip integration; production_steps is positive and overrides duration-derived production steps. Omitted warmup/equilibration retain 40000/20000 steps. Three preliminary minimizations remain explicit. A short run verifies the interface, not physical equilibration. Actual steps require native stage summaries in md_result.json. For thermodynamic time series, read output_dir/thermo_history.json if present; select the production block only, verify native_steps and native_mpi_tasks against solver.log, and distinguish sample rows from integration steps. Unknown arguments such as gas are rejected.",
         "schema": {
             "type": "object",
             "properties": {
@@ -3415,6 +3425,7 @@ _SCHEMAS = {
                 "cutoff": {"type": "number", "exclusiveMinimum": 0, "description": "Cutoff in Å"},
                 "temperature": {"type": "number", "description": "NPT temperature"},
                 "pressure": {"type": "number", "minimum": 0, "description": "NPT pressure in atm (not bar)"},
+                "thermo_only": {"type":"boolean", "default":False, "description":"For mode=md when only energy or thermodynamic time samples are requested. Skip the ASE CIF export. Require md_result.json and solver.log, omit any output CIF. Keep false when any downstream step needs a structure."},
                 "warmup_steps": {"type":"integer","minimum":0,"description":"MD-only Langevin/NVE integration steps, default40000; zero disables warmup integration."},
                 "equilibration_steps": {"type":"integer","minimum":0,"description":"MD-only NVT integration steps, default20000; zero disables equilibration integration."},
                 "production_steps": {"type":"integer","minimum":1,"description":"MD-only exact NPT integration step budget; when supplied overrides npt_ps/timestep-derived steps. No hidden warmup is removed unless those phase budgets are explicitly set."},

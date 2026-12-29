@@ -273,7 +273,10 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
                 raise FileExistsError('MD CIF output already exists')
             write(output, atoms)
             result['stage_seconds']['conversion'] = time.monotonic() - started
-        result.update(success=True, output_cif=str(output))
+        if skip_convert:
+            result.update(success=True, thermo_only=(mode == 'md'), native_structure=str(native))
+        else:
+            result.update(success=True, output_cif=str(output))
     except subprocess.CalledProcessError as exc:
         result.update(error=f'{type(exc).__name__}: {exc}', native_returncode=exc.returncode)
     except Exception as exc:

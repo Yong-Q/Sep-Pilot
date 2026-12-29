@@ -213,9 +213,17 @@ def attach_md_inputs(root, owner, state, source, native_result, summary, tables,
         script_path=_attach_executed_script(root,work,value,summary,sealed_inputs,
             read=read,budget=budget,file_facts=file_facts)
         if script_path:handled.add(script_path)
-        output = _owned_path(root, value.get('output_cif'), branch=work)
-        if receipt.get('expected_structure_path') != str(output):
-            raise ValueError('native MD output CIF differs from its submitted expected path')
+        output = None
+        if arguments.get('thermo_only') is True:
+            if (arguments.get('mode') != 'md' or receipt.get('thermo_only') is not True
+                    or value.get('thermo_only') is not True or receipt.get('expected_structure_path')
+                    or value.get('output_cif')):
+                raise ValueError('inconsistent MD thermodynamics-only evidence')
+            summary['comparison_limits'].append('Thermodynamics only. No final CIF was requested or exported.')
+        else:
+            output = _owned_path(root, value.get('output_cif'), branch=work)
+            if receipt.get('expected_structure_path') != str(output):
+                raise ValueError('native MD output CIF differs from its submitted expected path')
         native = value.get('thermo_history') or {}
         observed_log = observed.get('solver_log') or {}
         log = observed_log.get('source_path') or native.get('source_log')
@@ -253,6 +261,8 @@ def attach_md_inputs(root, owner, state, source, native_result, summary, tables,
             summary.setdefault('comparison_limits', []).append('Native MD receipt does not declare a solver-log source; no filename or native trajectory is guessed.')
         for role, cif in [('configured_input', _owned_path(root, arguments.get('cif_path'))),
                           ('native_output', output)]:
+            if cif is None:
+                continue
             cif_raw, cif_fact = read(root, cif, budget)
             if str(cif) in sealed_inputs and sealed_inputs[str(cif)] != cif_fact['sha256']:
                 raise ValueError('inherited native MD CIF SHA changed')
