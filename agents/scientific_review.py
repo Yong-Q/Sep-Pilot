@@ -759,3 +759,23 @@ def cdft_delivery_source(source, node, root):
     if facts.get('collected_csv_sha256'):
         result['collected_table'] = dict(path=str(work/'results.csv'), sha256=facts['collected_csv_sha256'])
     return result
+
+
+def consumed_pore_steps(consumer, nodes):
+    """Identify direct, byte-bound Zeo++ inputs of a completed local export."""
+    if consumer.get('status') != 'succeeded':
+        return set()
+    inputs = {(i.get('source_path'), i.get('sha256'))
+              for i in (consumer.get('result') or {}).get('inputs', [])
+              if isinstance(i, dict) and isinstance(i.get('source_path'), str)
+              and isinstance(i.get('sha256'), str) and i['sha256']}
+    required = set()
+    for step in consumer['contract'].get('depends_on', []):
+        parent = nodes.get(step, {})
+        if (parent.get('status') != 'succeeded' or parent.get('contract', {}).get('tool') != 'run_pore_analysis'):
+            continue
+        facts = (parent.get('validation_dossier') or {}).get('method_facts', {})
+        source = (facts.get('pore_native') or {}).get('source') or {}
+        if (source.get('path'), source.get('sha256')) in inputs:
+            required.add(step)
+    return required

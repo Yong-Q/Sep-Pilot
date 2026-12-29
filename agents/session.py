@@ -750,6 +750,11 @@ class Session:
                 if contract.get("tool") in ADAPTERS:
                     required.add(step)
                 else:
+                    # A table-only reply may not name its native job. Follow
+                    # exact, directly consumed CSVs to the original receipt.
+                    if contract.get('tool') == 'run_analysis_sandbox':
+                        from .scientific_review import consumed_pore_steps
+                        required.update(consumed_pore_steps(node, runtime['nodes']))
                     pending.extend(contract.get("depends_on", []))
             if required:
                 original = native_result_sources(runtime, self._evidence_root, selected_steps=required)

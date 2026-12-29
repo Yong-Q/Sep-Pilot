@@ -147,6 +147,11 @@ def test_only_exact_completed_export_reminders_can_be_acknowledged(finished):
     with patch('agents.answer_delivery._delivered_sandbox',return_value=True):
         assert delivered_export_notice(reminder, state, delivered)
         assert _match(reminder, state, delivered)
+        decision['evidence_refs'].remove(event['event_id'])
+        assert _match(reminder, state, delivered)
+        missing = copy.deepcopy(reminder)
+        missing['supervisor_receipt']['evidence_refs'].remove('calc-proof')
+        assert not _match(missing, state, delivered)
         for mutation in ('pause','control','job','stale','failure','review','action','target','input','owner'):
             changed, current, receipt = copy.deepcopy((reminder, state, delivered))
             item = changed['supervisor_receipt']

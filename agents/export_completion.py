@@ -51,7 +51,9 @@ def delivered_export_notice(event, runtime, delivery):
                     or not current['jobs_confirmed_terminal'] or key not in node['contract']['depends_on']):
                 return False
             jobs.update(map(str,b['job_ids']))
-    if (not jobs or {str(j['job_id']) for j in facts['jobs']} != jobs or parent not in refs
+    # The causal event is bound by its canonical ID above. A supervisor
+    # may cite only the actual tool calls, without citing the event itself.
+    if (not jobs or {str(j['job_id']) for j in facts['jobs']} != jobs
             or any(j['state'] != 'COMPLETED' or j['terminal'] is not True or j['failed'] is not False
                    for j in facts['jobs'])):
         return False

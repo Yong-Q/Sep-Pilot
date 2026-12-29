@@ -60,3 +60,18 @@ def test_explicit_memory_reaches_submit_adapter(monkeypatch, tmp_path):
     tool.execute_dict('submit_job', args)
     assert captured['memory_mb'] == 8192
     assert tool.validate_params('submit_job', dict(args, memory_mb=0))
+
+
+def test_link_only_export_carries_the_precise_native_input():
+    from agents.scientific_review import consumed_pore_steps
+    source = {'path':'output.csv','sha256':'source'}
+    parent = dict(contract=dict(tool='run_pore_analysis'),status='succeeded',
+                  validation_dossier=dict(method_facts=dict(pore_native=dict(source=source))))
+    entry = dict(source_path='output.csv',sha256='source')
+    table = dict(status='succeeded',result=dict(inputs=[entry]),contract=dict(depends_on=['own']))
+    nodes = {'own':parent,'unrelated':parent}
+    assert consumed_pore_steps(table,nodes)=={'own'}
+    for field in ('source_path','sha256'):
+        other = dict(table,result=dict(inputs=[dict(entry,**{field:'other'})]))
+        assert not consumed_pore_steps(other,nodes)
+    assert not consumed_pore_steps(dict(table,status='pending'),nodes)
