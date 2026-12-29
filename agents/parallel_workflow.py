@@ -4583,6 +4583,32 @@ class ParallelWorkflow:
                 self._step_metadata(step_id, token=token,
                                     effective_arguments=copy.deepcopy(args),
                                     runtime_input_bindings=runtime_bindings)
+            # Source checks are read-only preflight. An incompatible deployment
+            # must not look like a running tool with an unknown side effect.
+            if node['tool'] == 'run_analysis_sandbox':
+                # The same assigned agent sees an isolated script's stderr and
+                # may correct the script without an extra supervisor round.
+                # Inputs, declared outputs, owner and current token stay fixed.
+                from .sandbox_self_correction import CORRECTION_SCHEMA, run_self_correction, publish_corrected_result, verify_input_bytes, SandboxSourceChanged, SandboxCorrectionUnavailable
+                from .report_authoring_session import ReportStageSession, _stage_data
+                from .codex_provider import CodexToolArgumentError
+                from .agent import Agent
+                from .plot_sandbox import _read, plot_result_code, _publish_data_outputs, _implementation_facts
+                from .registry import _exec_run_analysis_sandbox
+                from .executor_identity import executor_identity
+                def sandbox_implementation():
+                    functions = (run_self_correction, publish_corrected_result, verify_input_bytes,
+                                 ParallelWorkflow._worker_body, _exec_run_analysis_sandbox,
+                                 plot_result_code, _publish_data_outputs)
+                    records = [executor_identity(function) for function in functions]
+                    if any(record.get('verified') is not True or record.get('matches') is not True for record in records):
+                        raise ValueError('loaded sandbox correction code does not match source')
+                    return [{k: record[k] for k in ('qualified_name', 'source_sha256',
+                             'loaded_code_sha256', 'source_code_sha256')} for record in records]
+                implementation = sandbox_implementation()
+                # The online executor additionally uses the task egress proxy;
+                # pin its source for the entire multi-attempt correction.
+                sandbox_files = _implementation_facts(Path(__file__).resolve().parents[1], mode='data', online=True)
             before = self._artifacts(node, {})
             if is_submission(node['tool'], args):
                 if node.get('depends_on') and node['tool'] in {'run_gcmc_batch', 'run_gcmc_isotherm'}:
@@ -4649,29 +4675,6 @@ class ParallelWorkflow:
                 self.store.release_preflight_claim(self.workflow_id,step_id,token)
                 return
             if node['tool'] == 'run_analysis_sandbox':
-                # The same assigned agent sees an isolated script's stderr and
-                # may correct the script without an extra supervisor round.
-                # Inputs, declared outputs, owner and current token stay fixed.
-                from .sandbox_self_correction import CORRECTION_SCHEMA, run_self_correction, publish_corrected_result, verify_input_bytes, SandboxSourceChanged, SandboxCorrectionUnavailable
-                from .report_authoring_session import ReportStageSession, _stage_data
-                from .codex_provider import CodexToolArgumentError
-                from .agent import Agent
-                from .plot_sandbox import _read, plot_result_code, _publish_data_outputs, _implementation_facts
-                from .registry import _exec_run_analysis_sandbox
-                from .executor_identity import executor_identity
-                def sandbox_implementation():
-                    functions = (run_self_correction, publish_corrected_result, verify_input_bytes,
-                                 ParallelWorkflow._worker_body, _exec_run_analysis_sandbox,
-                                 plot_result_code, _publish_data_outputs)
-                    records = [executor_identity(function) for function in functions]
-                    if any(record.get('verified') is not True or record.get('matches') is not True for record in records):
-                        raise ValueError('loaded sandbox correction code does not match source')
-                    return [{k: record[k] for k in ('qualified_name', 'source_sha256',
-                             'loaded_code_sha256', 'source_code_sha256')} for record in records]
-                implementation = sandbox_implementation()
-                # The online executor additionally uses the task egress proxy;
-                # pin its source for the entire multi-attempt correction.
-                sandbox_files = _implementation_facts(Path(__file__).resolve().parents[1], mode='data', online=True)
                 original_main = self.main
                 initial_goal = copy.deepcopy(self.main.goal_contract.to_dict())
                 original_plan = state['plan_version']

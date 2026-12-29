@@ -311,3 +311,31 @@ def test_zeo_columns_guidance_does_not_leak_into_other_inputs():
     assert "gsa_m2_g (m²/g)" in info["csv_guidance"] and "PLD" in info["csv_guidance"]
     assert "loading_unit" not in info["csv_guidance"]
     assert "csv_guidance" not in module._correction_input({"format": "json"})
+
+
+def test_mismatched_sandbox_source_fails_before_tool_entry_and_releases_lease(factory, tmp_path, monkeypatch):
+    root = tmp_path / 'runs/tester/preflight'
+    out = root / 'derived'
+    source = root / 'source.csv'
+    producer = node('analyze', tool='run_analysis_sandbox', args={
+        'script': 'raise AssertionError("must never execute")',
+        'input_files': [{'path': str(source), 'input_id': 'T1', 'format': 'csv'}],
+        'output_dir': str(out), 'declared_outputs': [{'name': 'result.json', 'format': 'json'}]},
+        outputs=[str(out/'artifacts/result.json')])
+    rt = factory([producer], cid='preflight')
+    source.write_text('value\n1\n')
+    from agents.executor_identity import executor_identity
+    def identity(fn):
+        if fn is module.run_self_correction:
+            return {'verified': True, 'matches': False}
+        return executor_identity(fn)
+    monkeypatch.setattr('agents.executor_identity.executor_identity', identity)
+    rt.start(1)
+    rt.tick()
+    eventually(lambda: rt.snapshot()['nodes']['analyze']['status'] in {'failed','uncertain'})
+    current = rt.snapshot()['nodes']['analyze']
+    assert 'does not match source' in current['error']
+    assert current['status'] == 'failed' and current['dispatch_phase'] == 'preflight'
+    assert not current.get('attempt_id') and not current.get('job_ids')
+    assert not rt.store.snapshot().get('leases')
+    assert not out.exists() and not list(root.glob('.sandbox-attempt-*'))
