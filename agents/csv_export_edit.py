@@ -229,6 +229,54 @@ def _reader_signatures(script):
             if len(bodies) == 1 and calls[name]}
 
 
+def _preserved_value_methods(tree, unchanged):
+    """Recognize operations on local built-in values in an unchanged helper.
+
+    A new method, call site, binding or helper body must pass the ordinary
+    checks. A frozen helper may use public, non-mutating operations on
+    locally constructed sequences, without extending filesystem access.
+    """
+    builtins = {'sorted': list, 'list': list, 'tuple': tuple, 'str': str,
+                'dict': dict, 'set': set, 'frozenset': frozenset}
+    shadowed = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)
+                and isinstance(n.ctx, ast.Store)}
+    shadowed.update(n.arg for n in ast.walk(tree) if isinstance(n, ast.arg))
+    shadowed.update(n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef)))
+    shadowed.update(n.asname or n.name for n in ast.walk(tree) if isinstance(n, ast.alias))
+    safe = set()
+    for fn in tree.body:
+        if (not isinstance(fn, ast.FunctionDef) or fn.name not in unchanged or fn.decorator_list
+                or any(isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef,
+                                      ast.AsyncFunctionDef, ast.ExceptHandler, ast.Import, ast.ImportFrom))
+                       or (isinstance(n, ast.FunctionDef) and n is not fn) for n in ast.walk(fn))):
+            continue
+        stores = [n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        local = {}
+        for stmt in fn.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                    and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)):
+                key, constructor = stmt.targets[0].id, stmt.value.func.id
+                if stores.count(key) == 1 and constructor in builtins and constructor not in shadowed:
+                    local[key] = (builtins[constructor], stmt.lineno)
+        for n in ast.walk(fn):
+            if not isinstance(n, ast.Call) or not isinstance(n.func, ast.Attribute):
+                continue
+            receiver = n.func.value
+            if not isinstance(receiver, ast.Name) or receiver.id not in local:
+                continue
+            kind, line = local[receiver.id]
+            if n.lineno <= line or n.func.attr.startswith('_'):
+                continue
+            # Restrict mutable receivers to methods shared with their
+            # immutable counterpart. No user-defined methods or reflection.
+            interface = {list: tuple, set: frozenset}.get(kind, kind)
+            if kind is dict and n.func.attr not in ('get', 'keys', 'values', 'items', 'copy'):
+                continue
+            if callable(getattr(interface, n.func.attr, None)) and callable(getattr(kind, n.func.attr, None)):
+                safe.add(id(n.func))
+    return safe
+
+
 def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     """Conservative script eligibility, independent of sandbox enforcement."""
     from .sandbox_planning_contract import local_data_export
@@ -256,7 +304,7 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     # literals. Only propagate one unmodified parameter with every direct
     # call known, never a computed path, a default argument or a callback.
     helper_paths = {}
-    preserved_fields = set()
+    preserved_fields = _preserved_value_methods(tree, unchanged_readers)
     for fn in tree.body:
         if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or not fn.args.args:
             continue
@@ -479,6 +527,15 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
             or not _table_delta(left, right, metric, (evidence or {}).get('header', ()))
             or _encoded(prior) != _encoded(proposed)):
         return None
-    return dict(step_id=step, plan_version=runtime['plan_version'],
+    original = before['arguments']
+    old_csv, = [item for item in original['declared_outputs'] if item['format'] == 'csv']
+    new_csv, = [item for item in after['arguments']['declared_outputs'] if item['format'] == 'csv']
+    extra = set(new_csv['required_columns']) - set(old_csv['required_columns'])
+    verification = {}
+    if extra:
+        column, = extra
+        verification['preserve_table'] = dict(column=column, name=old_csv['name'],
+            script_sha256=hashlib.sha256(original['script'].encode()).hexdigest())
+    return dict(**verification, step_id=step, plan_version=runtime['plan_version'],
                 message_sha256=hashlib.sha256(message.encode()).hexdigest(),
                 patch_sha256=hashlib.sha256(_encoded([changes, tokens, evidence] if evidence else [changes, tokens]).encode()).hexdigest())

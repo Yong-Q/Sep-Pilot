@@ -4776,6 +4776,36 @@ class ParallelWorkflow:
                             _implementation_facts(Path(__file__).resolve().parents[1], mode='data', online=True) == sandbox_files)
                     if not implementation_valid():
                         raise ValueError('sandbox correction implementation changed during execution')
+                    if corrected['ok']:
+                        from .table_preservation import verify_extension
+                        # Compare against each approved additive edit, newest first.
+                        # Never rerun a solver or a network-enabled sandbox.
+                        baseline = corrected['result']
+                        for history in reversed(self._line().get('plan_history', [])):
+                            edit = history.get('table_extension') or {}
+                            previous = next((n for n in history.get('steps', [])
+                                             if n.get('step_id') == step_id), None)
+                            if not previous or previous.get('tool') != node['tool']:
+                                break
+                            prior = previous['arguments']
+                            if edit.get('step_id') != step_id:
+                                if prior.get('script') != args.get('script'):
+                                    break
+                                continue
+                            compare_dir = Path(args['output_dir']).parent / ('.table-check-' + uuid.uuid4().hex)
+                            def compare_run(original):
+                                nonlocal baseline
+                                if not sandbox_control() or not implementation_valid():
+                                    raise ValueError('superseded table verification')
+                                baseline = self.main.registry.execute_dict('run_analysis_sandbox',
+                                    {**original, 'output_dir': str(compare_dir)})
+                                return baseline
+                            comparison = verify_extension(self.root, prior, baseline,
+                                                          edit['preserve_table'], compare_run)
+                            if not comparison['ok']:
+                                corrected.update(ok=False, result=comparison)
+                                break
+                            corrected['result'].setdefault('table_checks', []).append(comparison)
                     raw = (publish_corrected_result(self.root, args['output_dir'], corrected['result'],
                         args['declared_outputs'], corrected['attempts'], sandbox_control,
                         implementation_valid, implementation)

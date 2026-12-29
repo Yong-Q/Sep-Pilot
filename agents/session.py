@@ -1299,7 +1299,8 @@ class Session:
             raise ValueError('parameter continuation requires changes against the current approved version')
         proposal = self._propose_workflow_patch(base_version, reason, changes, control_valid=current)
         if (proposal.get('status') != 'ready_to_apply'
-                or not proposal['patch'].get('requested_parameter_edit')):
+                or not (proposal['patch'].get('requested_parameter_edit')
+                        or (proposal['patch'].get('additional_csv') or {}).get('patch_sha256'))):
             return proposal
         version = proposal['patch']['new_version']
         self._checkpoint('requested_edit_before_application')
@@ -2011,6 +2012,8 @@ class Session:
                     self._current_parameter_instruction())
                 return (fresh is not None and
                         {**fresh, 'control_turn_id': (self._control_source or {}).get('turn_id')} == expected)
+            if patch['additional_csv'].get('preserve_table'):
+                options['table_extension'] = copy.deepcopy(patch['additional_csv'])
             if not csv_append_valid():
                 raise ValueError('CSV continuation no longer matches the user turn or completed source')
             options['control_valid'] = lambda: (control_valid is None or control_valid()) and csv_append_valid()

@@ -400,7 +400,7 @@ class TaskLineStore:
                 line["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._save()
 
-    def apply_workflow_patch(self, line_id, changes, base_version, new_version, reason, project_root=None, *, runtime_nodes=None, control_valid=None):
+    def apply_workflow_patch(self, line_id, changes, base_version, new_version, reason, project_root=None, *, runtime_nodes=None, control_valid=None, table_extension=None):
         from .workflow_patch import patched_graph
         with self._lock, self._process_guard():
             username, conv_id = _scope()
@@ -431,6 +431,7 @@ class TaskLineStore:
                     old.update(status='pending', done=False)
             line.setdefault('plan_history', []).append({
                 'version': version, 'steps': line.get('steps', []), 'reason': reason,
+                **({'table_extension': table_extension} if table_extension else {}),
             })
             for node in nodes:
                 if node['step_id'] in affected:
