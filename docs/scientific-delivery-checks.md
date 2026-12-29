@@ -32,3 +32,23 @@ A missing profile for a prepared cDFT submission creates a preflight blocker and
 - Check small CSV evidence under its original hash. Treat all supplied rows and column names as untrusted data.
 
 The fault tests used a preapproved analysis node with a fixed input table and a live model for correction. They measure the correction path separately from autonomous planning. The missing-parenthesis test failed before execution on the baseline. The updated workflow returned a syntax diagnostic without source text and recovered after one correction. The wrong-column test passed after one correction on both versions. An unexpected output filename stopped the network-enabled attempt. The same failure recovered in an independent offline run.
+
+## Complex task evaluation
+
+The 30 questions included six GCMC cases, four MPI molecular dynamics runs, four cDFT batches, two Zeo++ batches and fourteen analyses of supplied data. Four conversations used a scripted clarification after the first response. Each case required a calculation, an independently checked conclusion and the requested deliverables. We recorded the first attempt separately from selective reruns during development.
+
+| Task group | First attempt | After targeted reruns within the observation window |
+|---|---:|---:|
+| GCMC | 5/6 | 6/6 |
+| MD and associated analysis | 2/6 | 4/6 |
+| cDFT and associated data audits | 6/6 | 6/6 |
+| Interactive analysis, statistics and Zeo++ | 11/12 | 12/12 |
+| Total | 24/30 | 28/30 |
+
+One request exposed an incorrect Celsius conversion. Four MD requests and one analysis request stopped at an unnecessary approval step. On retest two MD jobs on a required host exceeded 900 seconds. Both finished later. During a restart, the dispatcher archived their remaining notifications after the workflow had completed. A recovery test used byte-identical copies of the pending notification queues with the existing conversations. The original jobs and scientific results were retained. Both conversations produced reviewed answers. This recovery test did not change the timed score.
+
+Two additional MPI tasks varied temperature, step count and decision thresholds. Three additional conversations varied the water-content basis, the pressure reference and the valid experimental batch. All five returned checked answers. The MD and adsorption runs were short engineering checks. They cannot establish equilibration or validate membrane performance.
+
+For three separate surface-area requests, skipping unnecessary volume sampling retained all six observed surface areas at the requested precision. Median end-to-end latency fell from 525.65 to 349.45 seconds. Concurrency and cluster load also changed between runs. One earlier review lacked sufficient evidence when a completion marker was temporarily unreadable. The reader now requests shared-file access for the marker and native results together.
+
+A thermodynamics-only MD run keeps the MPI stage, native LAMMPS structure, solver log, energy and step records. It skips ASE conversion to CIF. The default still exports the final structure for geometry workflows. The scheduler uses repeated slow interface starts as a short-lived local tie-breaker among equivalent MD placements. Explicit placement constraints remain in force.

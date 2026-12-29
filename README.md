@@ -150,6 +150,12 @@ Slurm partitions, nodes, resource budgets, and software paths vary by site. Conf
 
 Workflow job states, tool receipts, and files help trace result provenance. `prefinish` means a tool has returned and the result still needs subsequent checks; a failed or pending node should not be treated as complete. Assess report and figure contents, units, sources, and unverified items against the research question. A short test does not replace convergence or physical validation.
 
+### Complex task validation
+
+In a 30-question GPT evaluation, 24 tasks reached a checked answer on the first attempt. Repeating the six failed tasks after fixes raised the cumulative count to 28 within the test windows. Two pinned MPI jobs exceeded the 900-second window. Replaying their saved completion notifications after the jobs finished delivered both answers without resubmission. These results span multiple development snapshots. [Evaluation scope and limitations](docs/scientific-delivery-checks.md#complex-task-evaluation)
+
+For surface area and density, Zeo++ now supports `properties=surface`. Use `properties=all` for pore volume or void fraction. Select `thermo_only=true` for MD time series when a downstream step does not require a final CIF. The [optional GPT Messages adapter](docs/gpt-messages-bridge.md) keeps tool execution under application control.
+
 ### December 28, 2026 regression checks
 
 The release candidate at `ec0a230` passed 4,133 backend tests with seven skips. The follow-up passed 402 targeted tests covering English execution requests, DAG transitions, isolated PDF output and recovery from malformed model corrections. A live model run submitted an explicitly authorized English request and delivered the computed result in chat. Two operator-assisted report replays produced PDFs from verified Zeo++ and machine-learning job artifacts, with no new simulations or model training.
