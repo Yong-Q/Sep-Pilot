@@ -389,7 +389,16 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith('/'):
             if id(node) not in path_fragments:
                 paths.add(node.value)
-        # A comment, a log message or a variable name alone is not a table label.
+        # DictWriter may derive its schema directly from records. Follow
+        # actual writes to record keys, never mere lookups or log strings.
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = literal(node.slice)
+            if key:
+                labels.add(key)
+        if (isinstance(node, ast.Call)
+                and ((isinstance(node.func, ast.Name) and node.func.id == 'dict')
+                     or (isinstance(node.func, ast.Attribute) and node.func.attr == 'update'))):
+            labels.update(k.arg for k in node.keywords if k.arg)
         if isinstance(node, (ast.List, ast.Tuple, ast.Dict, ast.JoinedStr)):
             for child in ast.iter_child_nodes(node):
                 value = literal(child)

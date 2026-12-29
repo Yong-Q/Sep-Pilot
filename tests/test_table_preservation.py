@@ -108,3 +108,29 @@ with open('/output/join.csv', 'w') as f:
     else:
         with pytest.raises(ValueError):
             _table_labels(*params)
+
+
+@pytest.mark.parametrize('expression,accepted', [
+    ("row['specific'] = 2", True),
+    ("row.update(specific=2)", True),
+    ("print(row['specific'])", False),
+    ("print('specific')", False),
+    ("row['other'] = 2", False),
+])
+def test_record_derived_header_needs_a_new_written_field(expression, accepted):
+    script = """import csv
+with open('/inputs/table.csv') as stream:
+    rows = list(csv.DictReader(stream))
+for row in rows:
+    row['initial'] = 1
+with open('/output/out.csv', 'w') as stream:
+    writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+"""
+    before = dict(script=script, input_files=[dict(format='csv',input_id='table')],
+                  declared_outputs=[dict(format='csv',name='out.csv',required_columns=['initial'])])
+    after = deepcopy(before)
+    after['script'] = script.replace("row['initial'] = 1", "row['initial'] = 1\n    "+expression)
+    after['declared_outputs'][0]['required_columns'].append('specific')
+    assert _table_delta(before, after, 'specific') == accepted
