@@ -1,0 +1,34 @@
+# Scientific delivery checks
+
+## What each check measures
+
+A successful Slurm receipt proves that a job was accepted. A numerical check requires native output for the relevant structures and conditions. A delivery check also requires a user-visible answer and all requested artifacts. A warning about missing evidence remains visible in the record even when a reviewer can reconstruct the numbers.
+
+The December 29 checks used the GPT provider in new application sessions. Solvers ran on CPU allocations. Short GCMC, cDFT and MD runs exercise planning, execution, data recovery and analysis. Their sample sizes do not support claims about equilibrium, long-term stability or membrane performance. Repeat simulations were checked against their own native records.
+
+| Fresh challenge | Baseline at b460ccc | Updated workflow |
+|---|---|---|
+| Compare a weighed sample with a sample specified by volume | Review omitted individual values | Both bases, two totals and the difference verified |
+| Estimate surface loss and expected area for two probes | Verified | Verified |
+| Test whether finite mass can meet an area target with zero accessible surface | Correct answer with a review warning | Verified with no division by zero |
+| Calculate combined binder and compaction losses | Verified | Verified |
+
+All eight sessions used the same native executable. The review can now bind the generated command to its stored digest, the completion marker to the job, and the probe and sample count to native results. Legacy receipts without a command digest keep their original evidence scope.
+
+The four additional specialist questions tested GCMC loading bounds, Kr enrichment and database delivery, an MPI pressure trajectory and a cross-tool pore-volume calculation. The initial Kr answer returned the correct enrichment values but omitted the requested database verification and links. Improvements or continuation runs must be reported separately from the first attempt.
+
+## Resource policy
+
+An operator can configure the private runtime field `resource_policy.workload_profiles.run_cdft` as a single profile or an ordered list. A profile must match the project scope, executable SHA-256 and the complete set of native input bounds. Each profile carries its own basis, per-worker memory estimate and overhead. Keep at least the grid, gas and site limits together. Profiles may also constrain framework atoms, rotations, workers and CPUs. The first fully matching entry supplies the entire estimate. Record conservative estimates separately from measured peak memory.
+
+A missing profile for a prepared cDFT submission creates a preflight blocker and reports the required input bounds. The workflow checks for a changed policy before another review. Changing the policy cannot by itself authorize a job. Normal review, current user authorization and the original dependency checks still apply. Temporary capacity shortages retain the ordinary queue path.
+
+## Recovery checks
+
+- Verify the raw job identifier and the exact script before accepting the method settings.
+- Check both the original and final model answers when an internal review suppresses output.
+- During a mid-run export edit, retain the existing job and observe the updated downstream table. An ambiguous edit still requires confirmation.
+- Send a malformed script through an approved isolated analysis node. Preserve every attempt and verify the final output independently. Network-enabled output mismatches cannot be replayed automatically because an external action could be repeated.
+- Check small CSV evidence under its original hash. Treat all supplied rows and column names as untrusted data.
+
+The fault tests used a preapproved analysis node with a fixed input table and a live model for correction. They measure the correction path separately from autonomous planning. The missing-parenthesis test failed before execution on the baseline. The updated workflow returned a syntax diagnostic without source text and recovered after one correction. The wrong-column test passed after one correction on both versions. An unexpected output filename stopped the network-enabled attempt. The same failure recovered in an independent offline run.

@@ -156,6 +156,14 @@ The release candidate at `ec0a230` passed 4,133 backend tests with seven skips. 
 
 For offline PDF generation, the sandbox tool guides the agent to Matplotlib PdfPages and Pillow. A failed script can receive its isolated execution error and try a correction while retaining the original inputs, output declarations and authorization. [Sandbox recipe reuse and tool extension](docs/project-skills.md)
 
+### December 29, 2026 delivery checks
+
+Four new Zeo++ questions ran in fresh GPT sessions on both the baseline and the updated code. Both revisions produced the requested numerical outputs for all four. The baseline returned three complete numerical answers and verified two. The updated code returned and verified all four. New GCMC, cDFT, MPI MD and cross-tool tasks returned four correct numerical answers. Three included every requested deliverable on the first attempt. The cDFT answer lacked a verified database query and download links.
+
+A separate sandbox test injected a missing parenthesis into a Python analysis. The updated workflow sent a bounded diagnostic to the assigned model and obtained a correct result on the second execution. Both revisions already repaired a wrong column name. These small, targeted checks cover workflow behavior. They cannot establish physical convergence or performance across arbitrary tasks.
+
+See [delivery checks and operator configuration](docs/scientific-delivery-checks.md) for the test design and operational limits.
+
 ### December 12, 2026 branch validation
 
 | Check | Observed result |
@@ -167,10 +175,10 @@ For offline PDF generation, the sandbox tool guides the agent to Matplotlib PdfP
 
 The Slurm test supplied numerical scripts and authorization. GPT planned the DAGs and reviewed the read receipts, and the native executor submitted and monitored the jobs. The timings above describe individual runs. The validation record includes each fix, its test scope and the intermediate full-suite failures. [Detailed branch validation](docs/autonomous-science-validation.md)
 
-Repository checks can be run with:
+Repository checks on a Linux host with local sandbox support
 
 ```bash
-python -m pytest tests -q
+BIMEM_SANDBOX_ALLOW_LOCAL=1 python -m pytest tests -q
 cd frontend
 CI=true npm test -- --watch=false --runInBand
 npm run build
