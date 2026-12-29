@@ -220,11 +220,14 @@ def inspect_md_run(work_dir: str | Path, mode: str | None = None, max_log_bytes:
     if root.is_symlink():
         result['errors'].append('MD run directory cannot be a symlink'); return result
     recorded_mode = None
+    history = None
     try:
         raw, artifact = _read_local_md_file(root, 'md_result.json', 256 * 1024)
         data = json.loads(raw)
         if not isinstance(data, dict): raise ValueError('MD result must be a JSON object')
         result['artifacts']['md_result.json'] = artifact
+        if isinstance(data.get('thermo_history'), dict):
+            history = data['thermo_history']
         if isinstance(data.get('success'), bool): result['adapter_reported_success'] = data['success']
         energy = data.get('energy')
         if isinstance(energy, (int, float)) and not isinstance(energy, bool) and math.isfinite(energy):
@@ -259,6 +262,18 @@ def inspect_md_run(work_dir: str | Path, mode: str | None = None, max_log_bytes:
         facts.update(source_path=artifact['path'], source_sha256=artifact['sha256'], source_bytes=artifact['bytes'])
         result['solver_log'] = facts
         result['artifacts']['solver.log'] = artifact
+        # Publish a delivery reference only for a small, explicitly named
+        # sidecar bound to these exact source bytes. Never follow a JSON path.
+        if (history and history.get('source_sha256') == artifact['sha256']
+                and isinstance(history.get('artifact'), dict)
+                and history['artifact'].get('path') == str(root / 'thermo_history.json')):
+            try:
+                _, sidecar = _read_local_md_file(root, 'thermo_history.json', max_log_bytes)
+                if sidecar == history['artifact']:
+                    result['artifacts']['thermo_history.json'] = sidecar
+            except (OSError, ValueError):
+                pass  # Solver facts remain independent of the optional sidecar.
+
         for key, line in {'final_minimization': facts['final_minimization']['line_start'],
                           'final_minimization_thermo': facts['final_minimization_thermo']['last_row_line']}.items():
             if line is not None: result['line_refs'][key] = {**artifact, 'line': line}

@@ -19,6 +19,7 @@ from .owner_review_diagnostics import ReviewFailure, failure_record
 
 
 _KIND = 'worker_scientific_owner_review'
+_CDFT_REVIEW_VERSION = 2
 _FIELDS = ('token','attempt_id','job_ids','contract','result_ref','result','validation_dossier',
            'tool_returned','jobs_confirmed_terminal','started_at')
 
@@ -133,6 +134,8 @@ class WorkflowReviewStage:
             book[key]={'phase':'required','rounds':0,'identity':identity,'binding':binding,
                 'event':event,'created_at':time.time(),'scientific_acceptance':False,'acceptance_origin':None,
                 'history':[{'transition':'required','at':time.time(),'round':0}]}
+            if current['nodes'][step_id]['contract'].get('tool') == 'run_cdft':
+                book[key]['diagnostic_version'] = _CDFT_REVIEW_VERSION
             current.setdefault('outbox',{})[event['event_id']]={**copy.deepcopy(event),'sent':False}
             return copy.deepcopy(event)
 
@@ -396,6 +399,79 @@ class WorkflowReviewStage:
                 and record['binding'] == self._binding(state, step)
                 and record['identity'] == _identity(state['nodes'][step]))
 
+    def _legacy_cdft_block(self, state, key, record):
+        # Use only the unused second attempt. A failure, timeout, active lease,
+        # explicit scientific rejection or an already upgraded review stays put.
+        if (record.get('phase') != 'blocked' or record.get('rounds') != 1
+                or 'diagnostic_version' in record or record.get('lease')
+                or record.get('scientific_acceptance') is not False or record.get('acceptance_origin')):
+            return False
+        binding = record.get('binding') or {}
+        step = binding.get('step_id')
+        node = state.get('nodes', {}).get(step) or {}
+        contract = node.get('contract') or {}
+        dossier = node.get('validation_dossier') or {}
+        review = (record.get('result') or {}).get('review') or {}
+        event = record.get('event') or {}
+        return (state.get('status') == 'active' and contract.get('tool') == 'run_cdft'
+                and contract.get('arguments', {}).get('action') == 'submit'
+                and dossier.get('verdict') == 'pass' and not dossier.get('failed_items')
+                and not dossier.get('reasons') and review.get('status') == 'incomplete'
+                and review.get('finish_request') is None and review.get('review_binding') == binding
+                and review.get('scientific_acceptance') is False and review.get('applied') is False
+                and self._authority(state, step) and self._binding(state, step) == binding
+                and _identity(node) == record.get('identity')
+                and _digest({'binding': binding, 'identity': record['identity']}) == key
+                and event.get('kind') == _KIND
+                and event.get('event_id') == f'scientific-review:{self.runtime.workflow_id}:{key}'
+                and event.get('payload', {}).get('review_binding') == binding
+                and event['payload'].get('review_contract') == contract
+                and event['payload'].get('validation_dossier') == dossier)
+
+    def _old_cdft_inspection(self, record):
+        # No free-text matching. Check the recorded result digest and version
+        # outside the transaction. The next review still needs a fresh inspection.
+        from .report_recovery import _OwnedFiles
+        from .recovery import result_object
+        binding = record['binding']
+        calls = record['result']['review'].get('evidence_calls') or []
+        if not isinstance(calls, list) or not 1 <= len(calls) <= 8:
+            return False
+        first = calls[0]
+        if not isinstance(first, dict):
+            return False
+        cid = first.get('call_id')
+        if not isinstance(cid, str) or not cid.isalnum() or len(cid) > 128:
+            return False
+        path = self.runtime.root/'evidence'/(cid+'.json')
+        if first.get('evidence_path') != str(path):
+            return False
+        try:
+            files = _OwnedFiles(self.runtime.root, binding)
+            try:
+                call, _ = files.read(path, as_json=True)
+            finally:
+                files.close()
+            raw = result_object(call.get('result'))
+            facts = raw.get('method_facts') or {}
+            native = facts.get('cdft_native') or {}
+            coverage = facts.get('cdft_completion') or {}
+            return (call.get('call_id') == cid and call.get('tool') == 'inspect_workflow_result'
+                    and call.get('params') == {'step_id':binding['step_id']} and call.get('failed') is False
+                    and hashlib.sha256(str(call['result']).encode()).hexdigest() == first.get('result_sha256')
+                    and raw.get('status') == 'inspected' and raw.get('read_only') is True
+                    and raw.get('source_execution_call_id') == binding['producer_call_id']
+                    and raw.get('owner') == [binding['username'],binding['conv_id']]
+                    and all(raw.get(k) == binding[k] for k in ('workflow_id','step_id','attempt_id','token',
+                                                               'plan_version','goal_version','job_ids'))
+                    and _digest(raw.get('contract')) == binding['contract_sha256']
+                    and 'controller_evidence' not in raw and native.get('job_ownership_verified') is False
+                    and native.get('producer_authentication_required') is True
+                    and coverage.get('verdict') == 'pass' and coverage.get('all_materials_valid') is True
+                    and not coverage.get('integrity_errors') and not native.get('collection_errors'))
+        except (KeyError, OSError, TypeError, ValueError, AttributeError):
+            return False
+
     @staticmethod
     def _committed(state,record):
         node=state.get('nodes',{}).get(record['binding']['step_id'],{})
@@ -404,10 +480,15 @@ class WorkflowReviewStage:
                 for field in ('token','attempt_id','contract','job_ids','result_ref')))
 
     def recover(self,*,observed_state=None):
-        """Recover a proven-dead local process; never steal a live/foreign lease."""
+        """Recover a dead local process or recheck obsolete cDFT evidence without stealing a lease."""
         rt=self.runtime;state=observed_state if observed_state is not None else rt.snapshot()
         candidates=[];here=_process()
+        upgrades = set()
         for key,record in (state.get('scientific_owner_reviews')or{}).items():
+            if self._legacy_cdft_block(state, key, record) and self._old_cdft_inspection(record):
+                candidates.append((key, copy.deepcopy(record)))
+                upgrades.add(key)
+                continue
             if self._needs_blocked_notice(state, record):
                 candidates.append((key, copy.deepcopy(record)))
                 continue
@@ -434,6 +515,23 @@ class WorkflowReviewStage:
                 record=(current.get('scientific_owner_reviews')or{}).get(key)
                 if record!=observed:continue
                 step=record['binding']['step_id'];node=current.get('nodes',{}).get(step,{})
+                if key in upgrades:
+                    if not self._legacy_cdft_block(current, key, record):
+                        continue
+                    # New event identity keeps late delivery of the first wake
+                    # inert. Preserve the old evidence and the global retry cap.
+                    event = copy.deepcopy(record['event'])
+                    event['event_id'] += f':cdft-review-v{_CDFT_REVIEW_VERSION}'
+                    event['time'] = time.time()
+                    if event['event_id'] in current.get('outbox', {}):
+                        continue
+                    record['previous_diagnostic_result'] = record.pop('result')
+                    record.update(phase='required', event=event, updated_at=event['time'],
+                                  diagnostic_version=_CDFT_REVIEW_VERSION)
+                    self._history(record, 'cdft_diagnostics_updated', prior_event_id=observed['event']['event_id'])
+                    current.setdefault('outbox', {})[event['event_id']] = dict(copy.deepcopy(event), sent=False)
+                    restored.append(event['event_id'])
+                    continue
                 if self._committed(current,record):
                     proof=copy.deepcopy((node.get('node_verification')or{}).get('scientific_owner_review')or{})
                     proof_digest=proof.pop('sha256',None)

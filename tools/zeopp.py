@@ -146,6 +146,7 @@ def submit_pore_analysis(
     nodelist: str = "",
     memory_mb: Optional[int] = None,
     cpus_per_task: Optional[int] = None,
+    properties: str = "all",
 ) -> dict:
     """提交 Zeo++ 孔特征计算 —— 一个调用 = 一个 SLURM job。
 
@@ -162,6 +163,9 @@ def submit_pore_analysis(
     -------
     dict: submitted, job_id, work_dir, output_csv, n_mofs, status, message
     """
+    if properties not in ('all','diameters'):
+        raise ValueError('Unsupported Zeo++ property set')
+    diameters_only = properties == 'diameters'
     if bool(cif_path) == bool(cif_dir):
         return {"submitted": False, "failed": True,
                 "error": "必须且只能提供 cif_path 与 cif_dir 中的一个"}
@@ -227,6 +231,7 @@ def submit_pore_analysis(
     # 产物 CSV 收集用的自包含 Python 解析（计算节点无需 SDK import 路径）
     collect_py = _COLLECT_CSV_PY.replace("__OUT__", out_dir).replace("__CSV__", csv_path)
 
+
     run_block = "\n".join(f"run_one '{c}'" for c in cifs)
     batch_line = (
         ""
@@ -255,9 +260,11 @@ def submit_pore_analysis(
         "  local d=\"$OUT/$stem\"",
         "  mkdir -p \"$d\"",
         "  cp \"$cif\" \"$d/${stem}.cif\"",
-        # 特征命令：-ha -res -sa -volpo，产物写入 cwd（$d）
+        *(['  ( cd "$d" && "$ZEO" -ha -res "${stem}.cif" > zeopp.log 2>&1 )']
+          if diameters_only else [
         "  ( cd \"$d\" && \"$ZEO\" -ha -res -sa \"$PROBE\" \"$PROBE\" \"$NSAMP\" \\",
         "        -volpo \"$PROBE\" \"$PROBE\" \"$NSAMP\" \"${stem}.cif\" > zeopp.log 2>&1 )",
+        ]),
         "  local rc=$?",
         # 独立容错：单个 CIF 失败不杀整个批
         "  if [ $rc -ne 0 ]; then",
@@ -273,6 +280,7 @@ def submit_pore_analysis(
         "",
         'ZEO_PYTHON=python3',
         'if [[ -x /usr/bin/python3 ]]; then ZEO_PYTHON=/usr/bin/python3; fi',
+        'export ZEO_PROPERTIES=' + shlex.quote(properties),
         'CSV=' + shlex.quote(csv_path) + """ "$ZEO_PYTHON" -I -B -S - << 'PYEOF'""",
         collect_py,
         "PYEOF",
@@ -303,9 +311,11 @@ def submit_pore_analysis(
         result["work_dir"] = work_dir
         result["output_csv"] = csv_path
         result["n_mofs"] = n_mofs
+        result["properties"] = properties
         result["message"] = (
             f"✅ Zeo++ {'批处理' if n_mofs > 1 else '单结构'}已提交 (job {result.get('job_id','?')})："
-            f"{n_mofs} 个 CIF，探针 {probe_radius} Å，采样 {n_samples}。"
+            + (f"{n_mofs} 个 CIF，仅计算孔径。" if diameters_only else
+               f"{n_mofs} 个 CIF，探针 {probe_radius} Å，采样 {n_samples}。") +
             f"完成用 check_job 查看，产物 CSV: {csv_path}"
         )
     return result
@@ -352,15 +362,21 @@ def f(v):
     except Exception:
         return ""
 
+diameters_only = os.environ.get("ZEO_PROPERTIES") == "diameters"
 rows = []
 for res in sorted(glob.glob(os.path.join(OUT, "*", "*.res"))):
     stem = os.path.splitext(os.path.basename(res))[0]
     di, df, dif = parse_res(res)
+    if diameters_only:
+        rows.append(",".join([stem, f(di), f(df), f(dif)]))
+        continue
     dens, vsa, gsa = parse_sa(os.path.join(OUT, stem, stem + ".sa"))
     vf, pv = parse_volpo(os.path.join(OUT, stem, stem + ".volpo"))
     rows.append(",".join([stem, f(di), f(df), f(dif), f(dens), f(vsa), f(gsa), f(pv), f(vf)]))
 
 header = "__PORE_HEADER__"
+if diameters_only:
+    header = ",".join(header.split(",")[:4])
 os.makedirs(os.path.dirname(CSV), exist_ok=True)
 with open(CSV, "w") as fh:
     fh.write(header + "\n" + "\n".join(rows) + "\n" if rows else header + "\n")
@@ -422,6 +438,8 @@ def read_csv(path: str) -> List[StructuralProperties]:
         header = fh.readline()
         for line in fh:
             p = line.rstrip("\n").split(",")
+            if len(p) == 4 and header.strip().split(',') == list(PORE_COLUMNS[:4]):
+                p.extend([''] * 5)
             if len(p) < 9:
                 continue
             r = StructuralProperties(cif_name=p[0])

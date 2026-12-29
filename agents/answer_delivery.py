@@ -184,6 +184,85 @@ def _delivered_sandbox(event, runtime, delivery, binding, node):
     return required.issubset({tuple(item) for item in delivery["sources"]})
 
 
+def _native_reader_notices(events, runtime, delivery, workflow):
+    """Deduplicate queued read-only receipts with exact reviewed producer sources.
+
+    An unchanged answer must already cover each reader byte-for-byte. The
+    dispatch path separately rehashes these files before recording delivery.
+    """
+    nodes = runtime['nodes']
+    version = runtime['plan_version']
+    goal = runtime['goal_contract']
+    if (version != goal['approved_plan_version'] or not goal.get('version')
+            or (delivery['username'], delivery['conv_id']) != (runtime['username'], runtime['conv_id'])):
+        return {}
+    sources = dict(delivery['sources'])
+    producers = set()
+    for binding in delivery['native_bindings']:
+        step = binding['step_id']
+        node = nodes[step]
+        dossier = node['validation_dossier']
+        if (step in producers or node['phase'] != 'finish' or node['tool_returned'] is not True
+                or node['jobs_confirmed_terminal'] is not True or not node['job_ids']
+                or not binding['token'] or node['token'] != binding['token']
+                or not binding['attempt_id'] or node['attempt_id'] != binding['attempt_id']
+                or node['job_ids'] != binding['job_ids'] or node['job_ids'] != dossier['job_ids']
+                or node['attempt_id'] != dossier['attempt_id'] or step != dossier['step_id']
+                or dossier['workflow_id'] != workflow or dossier['plan_version'] != version
+                or node['execution_plan_version'] != version or node['origin_goal_version'] != goal['version']
+                or dossier['contract'] != node['contract'] or dossier['evidence_path'] not in sources
+                or not binding['dossier_call_id'] or binding['dossier_call_id'] != dossier['evidence_call_id']
+                or binding['dossier_call_id'] not in node['node_verification']['evidence_call_ids']):
+            return {}
+        producers.add(step)
+    readers = {}
+    for step, node in nodes.items():
+        if step in producers:
+            continue
+        contract = node['contract']
+        if contract['tool'] != 'read_file' or len(contract['depends_on']) != 1:
+            return {}
+        parent = contract['depends_on'][0]
+        path = contract['arguments']['path']
+        call, ref, result = node['evidence_call'], node['result_ref'], node['result']
+        if (parent not in producers or path not in nodes[parent]['artifacts'] or path not in sources
+                or node['phase'] != 'finish' or node['tool_returned'] is not True or not node['token']
+                or node['execution_plan_version'] != version or node['origin_goal_version'] != goal['version']
+                or node.get('job_ids') or node.get('attempt_id') or node.get('artifacts')
+                or call['failed'] is not False or call['tool'] != 'read_file'
+                or call['params'] != contract['arguments'] or call['call_id'] != ref['call_id']
+                or call['evidence_path'] != ref['evidence_path'] or result['path'] != path
+                or result.get('error') or result['truncated'] is not False or result['offset'] != 0
+                or hashlib.sha256(result['content'].encode()).hexdigest() != sources[path]
+                or hashlib.sha256(json.dumps(result, ensure_ascii=False, default=str).encode()).hexdigest()
+                   != call['result_sha256']):
+            return {}
+        readers[step] = node
+    covered = {}
+    for event in events:
+        payload = event.get('payload') or {}
+        step = payload.get('step_id')
+        if event.get('kind') != 'worker_completed' or step not in readers:
+            continue
+        node = readers[step]
+        receipt = event.get('supervisor_receipt') or {}
+        if (payload.get('requires_user') or payload.get('error') or payload.get('failure_recovery')
+                or payload.get('attempt_id') or payload.get('job_ids') or payload.get('suggested_changes')
+                or receipt.get('requires_user') or receipt.get('suggested_changes')
+                or receipt.get('next_action') not in (None, 'verified_complete')
+                or (receipt.get('scientific_review') or {}).get('passed') is False
+                or event.get('main_chat') in ('waiting_user', 'obsolete', 'processing')
+                or event.get('supervisor') in ('waiting_user', 'obsolete', 'processing')
+                or event.get('event_id') != f"runtime:{workflow}:{node['token']}:succeeded"
+                or payload.get('runtime_id') != workflow or payload.get('workflow_id') != runtime['conv_id']
+                or payload.get('plan_version') != version or payload.get('origin_goal_version') != goal['version']
+                or payload.get('correlation_token') != node['token'] or payload.get('result_ref') != node['result_ref']
+                or payload.get('evidence_call') != node['evidence_call']):
+            continue
+        covered[event['event_id']] = digest([event['kind'], payload])
+    return covered
+
+
 def covered_completion_notices(events, runtime, delivery):
     """Bind only already queued, successful notifications to a completed draft."""
     from .parallel_workflow import WorkflowStore
@@ -198,6 +277,11 @@ def covered_completion_notices(events, runtime, delivery):
     nodes = runtime.get('nodes') or {}
     if not nodes or any(n.get('status') != 'succeeded' for n in nodes.values()):
         return {}
+    if any((nodes.get(step) or {}).get('job_ids') for step in bound):
+        try:
+            return _native_reader_notices(events, runtime, delivery, workflow)
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            return {}
     # Every producer and numeric receipt must be bound. Remaining readers
     # may only consume an artifact already covered by the delivery.
     paths = {path for path, _ in delivery['sources']}
@@ -265,7 +349,8 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
     payload=event.get('payload') or {};receipt=event.get('supervisor_receipt') or {}
     if payload.get('requires_user') or receipt.get('scientific_review',{}).get('passed') is False:return None
     covered = delivery.get('covered_notices') or {}
-    if (event.get('event_id') in covered and delivery.get('phase') == 'published'
+    if (event.get('event_id') in covered and covered.get(event['event_id'])
+            and delivery.get('phase') == 'published'
             and delivery.get('review_status') == 'verified' and delivery.get('review_receipt_sha256')
             and delivery.get('publication_id') == delivery.get('draft_id')
             and covered_completion_notices([event], runtime, delivery).get(event['event_id'])

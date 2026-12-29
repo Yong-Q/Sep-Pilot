@@ -460,6 +460,76 @@ _RUNTIME_INPUT_RESULTS = {
 }
 
 
+def _verified_pore_read(state, step, node, call, records, root):
+    """Bind a read-only Zeo++ summary to the same native dossier and raw bytes."""
+    from .scientific_review import native_result_sources
+    from .recovery import result_object
+    if len(records) != 1 or not isinstance(call.get('result'),str):
+        return False
+    raw = call['result']
+    evidence = records[0]
+    if (call.get('tool') != 'inspect_workflow_result' or call.get('failed') is not False
+            or call.get('params') != {'step_id':step}
+            or any(call.get(k)!=evidence.get(k) for k in ('tool','params','time','failed','call_id'))
+            or hashlib.sha256(raw.encode()).hexdigest()!=evidence.get('result_sha256')
+            or evidence.get('evidence_path') != str(root / (call['call_id']+'.json'))
+            or state.get('nodes',{}).get(step)!=node or node.get('status')!='prefinish'
+            or node.get('contract',{}).get('tool')!='run_pore_analysis'
+            or node.get('jobs_confirmed_terminal') is not True):
+        return False
+    dossier=node.get('validation_dossier') or {}
+    read=result_object(raw)
+    if (read.get('read_only') is not True or read.get('no_resubmission') is not True
+            or read.get('step_id')!=step or read.get('status')!='inspected'
+            or read.get('node_status')!='prefinish' or not node.get('job_ids')
+            or read.get('job_ids')!=node['job_ids'] or not read.get('evidence_call_id')
+            or read.get('evidence_call_id')!=dossier.get('evidence_call_id')
+            or dossier.get('verdict')!='pass'
+            or not _current_or_retained_dossier(state,step,node,dossier)):
+        return False
+    sources=native_result_sources(state,root,selected_steps={step})
+    return bool(len(sources)==1 and sources[0]['call_id']==read['evidence_call_id']
+                and sources[0]['method_facts'].get('pore_native')
+                and sources[0]['method_facts']==read.get('method_facts'))
+
+
+def _current_or_retained_dossier(state, step, node, dossier):
+    """Follow an unchanged prefinish attempt through downstream-only plan edits."""
+    version = state.get('plan_version')
+    prior = dossier.get('plan_version')
+    if prior == version:
+        return True
+    if (type(version) is not int or type(prior) is not int or not 0 < prior < version
+            or node.get('status') != 'prefinish' or not node.get('token')
+            or not node.get('attempt_id') or not node.get('job_ids')
+            or node.get('jobs_confirmed_terminal') is not True
+            or dossier.get('verdict') != 'pass' or state.get('user_paused')
+            or node.get('execution_plan_version') != prior):
+        return False
+    from .workflow_patch import execution_contract
+    saved = node.get('validation_dossier') or {}
+    if (not saved.get('evidence_call_id') or saved.get('plan_version') != prior
+            or any(dossier.get(k) != v for k, v in saved.items() if k != 'inventory')):
+        return False
+    chain = [item for item in state.get('plan_history', []) if item.get('plan_version', 0) >= prior]
+    if len(chain) != version - prior:
+        return False
+    frozen = ('contract', 'token', 'attempt_id', 'execution_plan_version', 'recovery_key',
+              'result_ref', 'result', 'job_ids', 'jobs_confirmed_terminal', 'effective_arguments',
+              'artifacts', 'validation_dossier', 'started_at', 'origin_goal_version', 'status')
+    contract = execution_contract(node['contract'])
+    for index, history in enumerate([*chain, state], prior):
+        old = history.get('nodes', {}).get(step, {})
+        goal = history.get('goal_contract', {})
+        approved = [n for n in goal.get('approved_nodes', []) if n.get('step_id') == step]
+        if (history.get('plan_version') != index or goal.get('approved_plan_version') != index
+                or goal.get('execution_authorized') is not True or len(approved) != 1
+                or execution_contract(approved[0]) != contract
+                or any(old.get(k) != node.get(k) for k in frozen)):
+            return False
+    return True
+
+
 def dependency_runtime_arguments(node, states, project_root):
     """Refine approved input roots from direct dependency receipts.
 
@@ -3749,6 +3819,12 @@ class ParallelWorkflow:
                     from .scientific_review import native_inspection_sources
                     from .report_recovery import _OwnedFiles
                     records=[item for item in self.main.memory.tool_call_log if item.get('call_id')==call_id]
+                    if node['contract']['tool']=='run_pore_analysis':
+                        if not _verified_pore_read(self.snapshot(),step_id,node,call,records,self.root/'evidence'):
+                            raise ValueError('Zeo++ read no longer matches this attempt and its raw files')
+                        validation_call_ids.append(call_id)
+                        linked_output_evidence=True
+                        continue
                     proven=native_inspection_sources(records,self.snapshot(),self.root/'evidence')
                     from .workflow_result_inspection import native_inspection_kind
                     native_kind=native_inspection_kind(node.get('contract'))
@@ -3772,7 +3848,7 @@ class ParallelWorkflow:
                     linked_output_evidence=True
                 elif (not isinstance(dossier,dict) or dossier.get('evidence_call_id') != call_id
                         or dossier.get('workflow_id') != self.workflow_id
-                        or dossier.get('plan_version') != self.snapshot().get('plan_version')
+                        or not _current_or_retained_dossier(self.snapshot(), step_id, node, dossier)
                         or dossier.get('step_id') != step_id
                         or dossier.get('attempt_id') != expected_attempt
                         or dossier.get('contract') != node.get('contract')

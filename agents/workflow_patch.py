@@ -57,6 +57,11 @@ def canonical_arguments(arguments, project_root, relative_root=None):
 _WORKFLOW_PLACEHOLDER = re.compile(r'\{([^{}]+)\}')
 
 
+def _cdft_work_dir(conversation_root, step_id):
+    import hashlib
+    return str(Path(conversation_root) / 'cdft' / 'nodes' / hashlib.sha256(step_id.encode()).hexdigest()[:24])
+
+
 def resolve_workflow_placeholders(changes, conversation_root, existing_steps=()):
     """Resolve deterministic DAG path references before path validation.
 
@@ -117,6 +122,27 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
             return {key: resolve(item, current) for key, item in value.items()}
         return value
 
+    def sandbox_path(path, consumer):
+        # cDFT owns a single managed result. Its actual timestamped path is
+        # rebound only after receipt and checksum verification at execution.
+        match = re.fullmatch(r'\{([^{}]+)\.(output_dir|job_work_dir)\}/results\.csv', path)
+        if match and consumer.get('tool') == 'run_analysis_sandbox':
+            source = match[1]
+            producer = nodes.get(source) or {}
+            args = producer.get('arguments') or {}
+            if (producer.get('tool') == 'run_cdft' and isinstance(args, dict)
+                    and args.get('action', 'pipeline') in ('pipeline', 'submit')):
+                if source not in (consumer.get('depends_on') or []):
+                    raise WorkflowContractError('cDFT result requires a direct sandbox dependency', {
+                        'step_id': consumer.get('step_id'), 'source_step': source,
+                        'next_action': f'Add {source} to depends_on and use {{{source}.job_work_dir}}/results.csv.'})
+                if isinstance(args.get('output'), str) and args['output']:
+                    return resolve(args['output'], producer)
+                base = args.get('job_work_dir') or _cdft_work_dir(conversation_root, source)
+                if isinstance(base, str):
+                    return str(Path(resolve(base, producer)) / 'results.csv')
+        return resolve(path, consumer)
+
     # Multiple passes let an upstream argument itself contain {session}.
     for _ in range(12):
         before = json.dumps(result, sort_keys=True, default=str)
@@ -128,7 +154,7 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
                 for key in PATH_ARGUMENTS & set(arguments):
                     arguments[key] = resolve(arguments[key], node)
                 for source in _sandbox_inputs(arguments):
-                    source['path'] = resolve(source['path'], node)
+                    source['path'] = sandbox_path(source['path'], node)
                 node['expected_outputs'] = resolve(node.get('expected_outputs', []), node)
         nodes = proposed_nodes()
         if json.dumps(result, sort_keys=True, default=str) == before:
@@ -157,7 +183,8 @@ def resolve_workflow_placeholders(changes, conversation_root, existing_steps=())
     if unresolved:
         raise WorkflowContractError('workflow contains unresolved path placeholders', {
             'placeholders': sorted(set(unresolved)),
-            'next_action': 'use {session}, {step_id.output_dir}, or {step_id.job_work_dir}; otherwise provide one concrete session-owned path',
+            'next_action': 'Use a declared producer path or {session}. For a direct cDFT sandbox input use '
+                           '{step_id.job_work_dir}/results.csv. Do not guess the scheduler-created subdirectory.',
         })
     return result
 
@@ -682,7 +709,7 @@ def complete_compute_contract(node, step_id, project_root, conversation_root):
         return result
     args = result['arguments']
     if not args.get('job_work_dir'):
-        args['job_work_dir'] = str(Path(conversation_root) / 'cdft' / 'nodes' / hashlib.sha256(step_id.encode()).hexdigest()[:24])
+        args['job_work_dir'] = _cdft_work_dir(conversation_root, step_id)
     base = Path(args['job_work_dir']).resolve()
     actual = Path(args.get('output') or base / 'results.csv')
     actual = (actual if actual.is_absolute() else Path(project_root) / actual).resolve()

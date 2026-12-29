@@ -128,6 +128,7 @@ def capture_review_sources(runtime,binding,native_receipts,evidence_facts):
             walk(proof)
             if tool=='run_gcmc_batch':directories.add(str(_path(root,args['cif_dir'])))
         elif tool=='run_cdft'and args.get('action')=='submit':
+            walk((raw.get('controller_evidence') or {}).get('preparation', {}).get('sources', []))
             from .cdft_partial_recovery import prove_completed_attempt
             jobs={str(job):runtime.job_watch.get(str(job))or{}for job in node['job_ids']}if runtime.job_watch else{}
             attempt=prove_completed_attempt(state,binding['step_id'],root,runtime.main.goal_contract.to_dict(),jobs,inspection=True);walk(attempt)

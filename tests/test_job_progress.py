@@ -196,3 +196,20 @@ def test_stalled_after_initial_cpu_use_alerts_without_declaring_failure():
         280,
     )
     assert not job.get("progress_warning")
+
+
+def test_local_scheduler_label_roundtrips_without_remote_redirection(monkeypatch):
+    from agents import registry
+    record = dict(scheduler_host='')
+    monkeypatch.setattr('agents.job_watch.get_watch',lambda:SimpleNamespace(get=lambda _:record))
+    def observe(key,host,work_dir):
+        assert host==''
+        return {'host':'local','status':'RUNNING'}
+    monkeypatch.setattr(slurm,'check_job_status',observe)
+    monkeypatch.setattr(slurm,'diagnose_job',observe)
+    for inspect in [registry._exec_check_job,registry._exec_diagnose_job]:
+        assert inspect(dict(job_id='42',host='local'))['host']=='local'
+        assert inspect(dict(job_id='42',host='worker'))['blocked']
+    record['scheduler_host']='remote'
+    assert registry._exec_check_job(dict(job_id='42',host='local'))['blocked']
+    assert registry._exec_diagnose_job(dict(job_id='42',host='local'))['blocked']

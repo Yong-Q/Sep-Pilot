@@ -245,13 +245,16 @@ def _classify_md(text: str) -> tuple[bool, dict[str, Any], str] | None:
     if not any(marker in lower for marker in ("loop time", "toteng", "total energy", "simulation completed")):
         return None
     completed = any(marker in lower for marker in ("loop time", "simulation completed", "normal termination"))
-    tokens = re.findall(r"(?:toteng|total energy)\s*(?:=)?\s*([-+]?(?:nan|inf|\d+(?:\.\d*)?(?:[eE][-+]?\d+)?))",
+    tokens = re.findall(r"(?:toteng|total energy)[ \t]*(?:=)?[ \t]*([-+]?(?:nan|inf|\d+(?:\.\d*)?(?:[eE][-+]?\d+)?))",
                         text, flags=re.IGNORECASE)
     if "toteng" in lower and not tokens:
         lines = text.splitlines()
         for index, line in enumerate(lines[:-1]):
-            if "toteng" in line.lower():
-                tokens.extend(field for field in lines[index + 1].split() if _finite(field))
+            header = line.lower().split()
+            if "toteng" in header:
+                row = lines[index + 1].split()
+                if len(row) == len(header):
+                    tokens.append(row[header.index("toteng")])
                 break
     finite_energy = any(_finite(token) for token in tokens)
     valid = completed and finite_energy
@@ -395,6 +398,38 @@ def cdft_collected_rows(work_dir, expected_sha):
     except (OSError,ValueError,UnicodeError):return None
 
 
+def _md_adapter_profile(node, root, native, inventory):
+    """One registered LAMMPS invocation, irrespective of echoed logs or JSON copies."""
+    args = node['contract'].get('arguments') or {}
+    receipt = node.get('result') or {}
+    errors = list(native['errors'])
+    finite = native.get('adapter_energy') is not None
+    if native.get('adapter_reported_success') is not True or not finite:
+        errors.append('missing MD adapter success or finite energy')
+    if receipt.get('result_json_path') not in (None, str(root / 'md_result.json')):
+        errors.append('MD receipt does not identify this result')
+    if args.get('mode') == 'md':
+        production = native.get('production_thermo') or {}
+        expected = args.get('production_steps')
+        if expected is None:
+            expected = (receipt.get('stage_budgets') or {}).get('production_steps')
+        if not production or expected is not None and production.get('native_steps') != expected:
+            errors.append('missing or mismatched native MD production interval')
+        cpus = (node.get('resource_allocation') or {}).get('cpus')
+        if cpus is not None and production.get('native_mpi_tasks') != cpus:
+            errors.append('native MPI task count differs from reviewed CPU allocation')
+    valid = not errors
+    verdict = 'pass' if valid else 'recover'
+    if inventory['truncated'] or inventory['escaped_paths']:
+        verdict = 'invalid'
+    return dict(counts=dict(attempted=1, succeeded=int(valid), failed=int(not valid)),
+                success_ratio=float(valid), required_success_ratio=1,
+                successful_artifacts=[str(root / 'md_result.json'), str(root / 'solver.log')] if valid else [],
+                failed_items=[] if valid else [dict(path='md_result.json', reason='; '.join(errors))],
+                method_facts=dict(md_native=native, finite_energy=finite, finite_energy_and_completion=valid),
+                verdict=verdict)
+
+
 def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any],
                      samples: list[dict[str, Any]], limits: ValidationLimits,
                      owned_root: Path | None = None) -> dict[str, Any]:
@@ -454,6 +489,12 @@ def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any]
         from bimem_agent.result_inspector import inspect_md_run
         method_facts['md_native'] = inspect_md_run(
             root, mode=arguments.get('mode', 'single'), max_log_bytes=min(4_000_000, limits.max_bytes))
+        # Legacy imported screens have no registered adapter receipt.
+        if tool == 'run_md_optimize' and (
+                (node.get('result') or {}).get('result_json_path')
+                or str(root / 'md_result.json') in (node['contract'].get('expected_outputs') or [])
+                or any(item['path'] == 'md_result.json' for item in inventory['files'])):
+            return _md_adapter_profile(node, root, method_facts['md_native'], inventory)
     if tool == 'run_string_tst':
         from bimem_agent.result_inspector import inspect_string_run
         method_facts['string_native'] = inspect_string_run(root,
@@ -580,6 +621,12 @@ def _identity(node: dict[str, Any], attempt_id: str, inventory: dict[str, Any]) 
         payload['pore_evidence_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_cdft':
         payload['cdft_completion_policy_version'] = 1
+    if (node.get('contract') or {}).get('tool') == 'run_md_optimize':
+        payload['md_completion_policy_version'] = 1
+        receipt = node.get('result') or {}
+        payload['md_production_steps'] = (receipt.get('stage_budgets') or {}).get('production_steps')
+        payload['md_allocated_cpus'] = (node.get('resource_allocation') or {}).get('cpus')
+        payload['md_result_json_path'] = receipt.get('result_json_path')
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
 
 

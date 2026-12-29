@@ -165,6 +165,11 @@ def secure_child(root,timeout,ready,mode='plot'):
             style = json.load(stream)
         runpy.run_path('/code/figure_style.py')['apply_style'](style)
         instrumentation['install'](style['png_dpi'], native_png_output_contract()['width_px']['max'])
+    # run_path replaces argv[0] only. Launch as a standalone script in the
+    # forked child so argparse never sees the worker stage, timeout or mode.
+    sys.argv = ['/code/script.py']
+    if hasattr(sys, 'orig_argv'):
+        sys.orig_argv = [sys.executable, *sys.argv]
     runpy.run_path('/code/script.py',run_name='__main__')
 
 

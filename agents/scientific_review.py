@@ -256,7 +256,8 @@ def referenced_native_steps(state, evidence_root, answer):
             found.add(step)
         # A local export is often displayed as a relative path or just the
         # download's filename. Only use aliases of declared, owned outputs.
-        if len(nodes) > 128 or node.get('contract', {}).get('tool') != 'run_analysis_sandbox':
+        if len(nodes) > 128 or node.get('contract', {}).get('tool') not in {
+                'run_analysis_sandbox', 'analyze_gcmc_screening'}:
             continue
         for value in node['contract'].get('expected_outputs', []):
             path = value.get('path') if isinstance(value, dict) else value
@@ -421,6 +422,64 @@ def _paired_source(state, step, root, remaining):
         files.close()
 
 
+def _gcmc_summary_source(state, step, root, remaining):
+    """Reopen the approved local extraction, its raw inputs and published files.
+
+    This node has no scheduler job or physics dossier of its own. Its evidence
+    is the worker checkpoint and call, linked to byte-verified observations.
+    """
+    from .adsorption_summary import source_snapshot_sha256
+    from .report_recovery import _context, _same
+    from .result_delivery import verified_producer_result
+
+    node, contract, _, files, _ = _context(state, step, root, None)
+    try:
+        if (node.get('phase') != 'finish' or node.get('status') != 'succeeded'
+                or node.get('tool_returned') is not True or node.get('attempt_id')):
+            raise ValueError('summary has no finished local producer')
+        result = verified_producer_result(files, root, step, node)
+        ref = node['result_ref']
+        _, producer = files.read(ref['evidence_path'])
+        arguments = node.get('effective_arguments') or contract['arguments']
+        inputs, outputs = result['source_facts'], result['output_facts']
+        rows = result['rows']
+        if (producer['size'] > min(remaining, 2 * 1024**2) or result.get('ok') is not True
+                or result.get('synthetic_data_used') is not False or not isinstance(rows, list)
+                or not rows or len(rows) != result['row_count']
+                or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
+                or set(inputs) != set(result['source_files']) or len(inputs) + len(outputs) > 140
+                or result['source_snapshot_sha256'] != source_snapshot_sha256(inputs)):
+            raise ValueError('invalid native summary inventory')
+        for key in ('output_csv', 'output_markdown'):
+            path = str(files.owned(arguments[key]))
+            if path != result[key] or path not in outputs:
+                raise ValueError('summary output is not bound to the approved path')
+        observations = []
+        budget = 64 * 1024**2
+        for inventory in (inputs, outputs):
+            for name, expected in inventory.items():
+                if (not isinstance(expected, dict) or type(expected.get('bytes')) is not int
+                        or not 0 < expected['bytes'] <= budget):
+                    raise ValueError('summary evidence exceeds review bound')
+                _, fact = files.read(name)
+                if fact['path'] != name or not _same(expected, {'sha256': fact['sha256'], 'bytes': fact['size']}):
+                    raise ValueError('native summary source or output changed')
+                budget -= fact['size']
+                observations.append(fact)
+        facts = {key: result[key] for key in (
+            'output_csv', 'output_markdown', 'row_count', 'source_snapshot_sha256',
+            'comparison_limits', 'scientific_convergence')}
+        facts.update(rows=rows[:32], rows_truncated=len(rows) > 32,
+                     uncertainty_scope=result.get('uncertainty_scope'))
+        return dict(step_id=step, path=ref['evidence_path'], sha256=producer['sha256'],
+                    call_id=ref['call_id'], attempt_id=None, job_ids=[],
+                    evidence_scope='gcmc_screening_summary', method_facts={'gcmc_summary': facts},
+                    artifact_observations=observations, typed_scientific_facts_available=True,
+                    scientific_acceptance=False), producer['size']
+    finally:
+        files.close()
+
+
 def native_result_sources(state, evidence_root, answer=None, *, selected_steps=None):
     """Resolve current executor dossiers and proven local presentations."""
     if not evidence_root or not isinstance(state, dict): return []
@@ -444,6 +503,11 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
             continue
         if remaining <= 0 or len(sources) >= 16: break
         try:
+            if node.get('contract', {}).get('tool') == 'analyze_gcmc_screening':
+                source, size = _gcmc_summary_source(state, step, root.parent, remaining)
+                sources.append(source)
+                remaining -= size
+                continue
             if node.get('contract', {}).get('tool') == 'compare_paired_metrics':
                 source, size = _paired_source(state, step, root.parent, remaining)
                 sources.append(source)
@@ -510,6 +574,14 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                             'call_id': record['call_id'], **{k: expected[k] for k in ('step_id','attempt_id','job_ids')},
                             'method_facts': facts,
                             'artifact_observations':observations,'typed_scientific_facts_available':bool(facts)})
+            if (expected['tool'] == 'run_cdft' and node.get('status') == 'succeeded'
+                    and node['contract'].get('arguments',{}).get('action') == 'submit'
+                    and facts.get('cdft_native',{}).get('original_input_facts')):
+                from .cdft_delivery_evidence import delivery_evidence
+                try:
+                    sources[-1]['controller_evidence'] = delivery_evidence(state, step, root.parent, facts['cdft_native'])
+                except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError):
+                    sources[-1]['controller_evidence'] = {'status': 'unverified'}
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return sources

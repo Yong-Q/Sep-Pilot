@@ -304,3 +304,17 @@ with open('/output/meta.json', 'w') as f:
     assert pending_table_extension(*edit, _TABLE_REQUEST)
     schema['properties']['low'] = {'type': 'string'}
     assert pending_table_extension(*edit, _TABLE_REQUEST) is None
+
+
+def test_readonly_decimal_formatting_and_path_names_do_not_block_metric(tmp_path):
+    from agents.csv_export_edit import pending_table_extension
+    edit=_table_edit(tmp_path)
+    args=edit[1][0]['node']['arguments']
+    args['script'] += """from decimal import Decimal
+from pathlib import Path
+value = Decimal('2.30')
+digits = len(value.as_tuple().digits)
+assert value.is_finite() and not value.is_zero()
+name = Path('data.csv').name.removesuffix('.csv')
+"""
+    assert pending_table_extension(*edit,_TABLE_REQUEST)

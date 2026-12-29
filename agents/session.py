@@ -16,6 +16,7 @@ from .agent import Agent, AgentResult
 from .goal_contract import GoalContract
 from .registry import ToolRegistry, get_registry
 from .config import AgentConfig, get_config
+from .stream_deadline import ProgressClient, StreamIdleTimeout, idle_limit
 from .recovery import RecoveryGate, failure_reason, input_fingerprint, is_submission, result_object, tool_failure_reason
 from .codex_provider import CodexToolArgumentError
 from .provider_tool_json import malformed_tool_json, MalformedProviderToolJSON
@@ -321,13 +322,11 @@ class Session:
     ):
         self.config = config or get_config()
         self.registry = registry or get_registry()
-        # Bound each LLM call so a hung endpoint (e.g. a degraded network path
-        # with TCP retransmits) can never block the whole multi-round run forever.
-        # 300s per call + the SDK's built-in retries is a sane ceiling.
-        self.client = anthropic.Anthropic(
+        # Socket silence and streams with only heartbeats need separate bounds.
+        self.client = ProgressClient(
             api_key=self.config.api_key,
             base_url=self.config.base_url if self.config.base_url else None,
-            timeout=300,
+            timeout=idle_limit(), max_retries=0,
         )
         self.messages: List[Dict[str, Any]] = []
         self.current_agent: Optional[Agent] = None
@@ -803,6 +802,12 @@ class Session:
             if source.get("evidence_scope") == "sandbox_derived_artifacts":
                 from .learned_recipes import inspection_receipts
                 source["method_history"] = inspection_receipts(self, current_node)
+                if self._evidence_root and not self._interrupt_requested():
+                    from .sandbox_cli_review import verify_export
+                    replay = verify_export(self._evidence_root.parent, source, current_node,
+                                           runtime.get('goal_contract', {}).get('original_goal'))
+                    if replay:
+                        source['cli_verification'] = replay
             native_bindings.append({'step_id':source['step_id'],'token':current_node.get('token'),
                 'attempt_id':source.get('attempt_id'),'job_ids':source.get('job_ids',[]),
                 'dossier_call_id':current_node.get('validation_dossier',{}).get('evidence_call_id')})
@@ -2454,7 +2459,13 @@ class Session:
                    'query_literature', 'supervisor_decision'}
         try:
             for observation_round in range(3):
-                self._supervisor_finalizing = observation_round == 2
+                # A native evidence reread can already cover every family.
+                # In that case request the structured verdict directly. Keep
+                # the independent evidence requirement for any positive verdict.
+                self._supervisor_finalizing = (observation_round == 2 or (
+                    event.get('kind') == 'scientific_review' and bool(verified_sources)
+                    and required_families == {'native_results'} and not self._scientific_source_required
+                    and getattr(self.config, 'model_provider', None) == 'codex_cli'))
                 if self._supervisor_finalizing:
                     self.messages.append({'role': 'user', 'content':
                         '只读观察预算的最后一轮：现在仅能调用supervisor_decision交付，不再查询生命周期或其他工具。'
@@ -5001,6 +5012,7 @@ class Session:
         _loop_round = 0
         _segment_rounds = 0
         _malformed_provider_tool_retries = 0
+        wire_errors = 0
         from .reflection_progress import ReflectionProgress
         reflection_progress = ReflectionProgress()
         _TOTAL_ROUND_SAFETY = 500  # 整轮安全上限，防死循环
@@ -5090,6 +5102,7 @@ class Session:
                 finally:
                     self._planning_reserve = False
                 self._api_failures = 0
+                wire_errors = 0
                 # User interrupt may have fired MID-stream (streaming cut the
                 # generation short). Freeze NOW — don't process the partial
                 # response or execute any tools from it.
@@ -5110,7 +5123,18 @@ class Session:
                 # The provider rejected the entire proposal batch before any
                 # dispatch. Pair safe observations for model correction, never
                 # route placeholder {} inputs through executable functions.
+                wire_errors += 1
                 self._record_tool_protocol_error(agent, error)
+                if wire_errors >= 3:
+                    self.task_complete = False
+                    self.last_text = '连续三轮工具参数无法解析，已暂停本轮。无效调用未执行，已有作业和结果仍保留。'
+                    self._checkpoint('tool_protocol_stalled')
+                    return self.last_text
+                if wire_errors == 2:
+                    self.messages.append({'role': 'user', 'content':
+                        '[Tool protocol recovery] Send just one tool call with a short JSON object. '
+                        'Escape backslashes in strings. Prefer literal searches to regex. '
+                        'Do not repeat submitted work.'})
                 continue
             except MalformedProviderToolJSON:
                 _malformed_provider_tool_retries += 1
@@ -5156,6 +5180,13 @@ class Session:
                                log="provider_rate_limit_cooldown")
                 self._checkpoint('provider_rate_limit_cooldown')
                 continue
+            except StreamIdleTimeout:
+                self.task_complete = False
+                self.last_text = ('模型连接已建立，但等待期间没有生成内容。已暂停本轮，'
+                                  '未执行本次未完成的工具调用。已有作业和结果保留，可继续原任务。')
+                self._progress(agent_name=agent.name, status='模型未返回内容', reasoning='', log='stream_idle_timeout')
+                self._checkpoint('stream_idle_timeout')
+                return self.last_text
             except LLMUnavailableError as _llm_e:
                 self._api_failures += 1
                 if self._api_failures >= 3:

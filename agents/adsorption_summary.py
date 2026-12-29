@@ -59,6 +59,11 @@ def _loading_error_kind(text, loading, error):
     return _CI95 if math.isclose(estimate, error, abs_tol=scale * 2e-5 + 1e-10) else _RAW_ERROR
 
 
+def source_snapshot_sha256(facts):
+    """Stable producer/reviewer digest, including escaped non-ASCII names."""
+    return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+
+
 def _identity(s):
     return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
 
@@ -361,7 +366,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
     if top_manifest_path is not None:
         manifest={'kind':'ranked_adsorption_subset','selection':'highest_within_method_ratio'if ranking_policy=='within_method_ratio_combined'else'GCMC_ranking',
             'files':top_files,'ranking_policy':ranking_policy,'source_summary_sha256':hashlib.sha256(csv_raw).hexdigest(),
-            'source_snapshot_sha256':hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest(),
+            'source_snapshot_sha256':source_snapshot_sha256(facts),
             'comparison_limit':'different method Hamiltonians; exploratory within-method ratios, not mixture selectivity'}
         staged.append((top_manifest_path,(json.dumps(manifest,sort_keys=True,indent=2)+'\n').encode()))
     # Rehash sources after rendering. No stat-only authorization or cached content.
@@ -388,7 +393,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
         'output_markdown':str(output_markdown),'top_cif_dir':str(top_manifest_path.parent)if top_manifest_path else None,
         'output_dir':str(top_manifest_path.parent)if top_manifest_path else None,
         'top_subset_manifest':str(top_manifest_path)if top_manifest_path else None,'top_materials':top_files,'source_files':sorted(facts),'source_facts':facts,'output_facts':output_facts,
-        'source_snapshot_sha256':hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest(),
+        'source_snapshot_sha256':source_snapshot_sha256(facts),
         'synthetic_data_used':False,'mixed_method_ranking_performed':ranking_policy=='within_method_ratio_combined',
         'ranking_policy':ranking_policy,'ranked_material_count':sum(row.get('joint_uptake_ratio')is not None for row in rows)if ranking_policy=='within_method_ratio_combined'else None,
         'comparison_limits':['Different method Hamiltonians and unknown convergence; not matched-model validation or mixture/IAST selectivity.'],

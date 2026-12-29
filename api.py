@@ -1548,7 +1548,9 @@ async def _review_answer_delivery(conv, event):
             # Never share the lifecycle observer's mutable messages/checkpoint.
             reviewer = Session(config=actor.config, registry=actor.registry)
             reviewer.client = reviewer.client.with_options(timeout=25, max_retries=0)
-            reviewer._codex_call_timeout = 25
+            # CLI launch and final JSON generation can exceed one 25s HTTP
+            # read window. The existing shared review deadline still applies.
+            reviewer._codex_call_timeout = 60
             reviewer.goal_contract = GoalContract.from_dict(actor.goal_contract.to_dict())
             reviewer._current_line_id = actor._current_line_id
             reviewer._runtime_snapshot = getattr(actor, '_runtime_snapshot', None)

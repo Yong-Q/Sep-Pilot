@@ -130,8 +130,12 @@ def test_local_table_planning_hints_only_for_relevant_lead_tasks():
     assert not current_sandbox_contract(registry, GoalContract.from_user_message('查看现有数据'), 'lead-orchestrator')
 
 
-def test_planned_pore_headers_are_shared_with_writer_before_job_launch(tmp_path):
- from tools.zeopp import PORE_COLUMNS, _COLLECT_CSV_PY
+def test_planned_pore_headers_are_shared_with_writer_before_job_launch(tmp_path, monkeypatch):
+ import sys
+ from agents.registry import _load_sdk_zeopp
+ monkeypatch.setitem(sys.modules,'tools.zeopp',SimpleNamespace())
+ adapter=_load_sdk_zeopp()
+ PORE_COLUMNS, _COLLECT_CSV_PY = adapter.PORE_COLUMNS, adapter._COLLECT_CSV_PY
  assert ','.join(PORE_COLUMNS) in _COLLECT_CSV_PY
  root=tmp_path/'runs/u/c'
  source=str(root/'pores.csv')

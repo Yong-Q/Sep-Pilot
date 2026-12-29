@@ -214,6 +214,52 @@ _VIEW_RESOURCES = frozenset({'memory_mb', 'nodelist', 'partition', 'num_processe
                            'cpus_per_task', 'resource_review_id', 'walltime'})
 
 
+def _cdft_dispatch_receipt_matches(state, step_id, declared, canonical, current_goal):
+    """The presentation may show the final review ID attached at dispatch.
+
+    Never accept a replacement for an explicitly approved ID. This has no
+    effect on view_contract_matches or the authorization / native carry gates.
+    """
+    node = state['nodes'][step_id]
+    if (canonical['tool'] != 'run_cdft' or canonical['arguments'].get('action') != 'submit'
+            or 'resource_review_id' in canonical['arguments'] or node.get('status') != 'succeeded'
+            or node.get('phase') != 'finish' or not node.get('node_verification')
+            or node.get('tool_returned') is not True or node.get('jobs_confirmed_terminal') is not True):
+        return False
+    try:
+        goal = state['goal_contract']
+        (original,) = [n for n in goal['approved_nodes'] if n.get('step_id') == step_id]
+        review = node['resource_review']
+        allocation = node['resource_allocation']
+        result = node['result']
+        (job,) = node['job_ids']
+        review_id = declared['arguments']['resource_review_id']
+        ids = review['evidence_call_ids']
+        evidence = review['evidence_calls']
+        receipt = result['submission_receipt']
+        request = result['execution_resources']
+        if current_goal is not None:
+            current = current_goal.to_dict() if hasattr(current_goal,'to_dict') else current_goal
+            if any(current.get(k)!=goal.get(k) for k in (*_SCOPE,'approved_plan_version','approved_nodes')):
+                return False
+        return (goal['execution_authorized'] is True and execution_contract(original) == canonical
+                and goal['approved_plan_version'] == state['plan_version'] == node['execution_plan_version']
+                and goal['version'] == allocation['goal_version'] == node['origin_goal_version']
+                and isinstance(review_id,str) and bool(review_id)
+                and review_id == allocation['resource_review_id'] == review['resource_review_id']
+                and review['status']=='ready' and allocation['budget_final'] is True
+                and review['resource_allocations'][step_id] == allocation
+                and isinstance(ids,list) and bool(ids) and ids == allocation['evidence_call_ids']
+                and ids == [c['call_id'] for c in evidence if c.get('failed') is False]
+                and result['submitted'] is True and str(result['job_id'])==str(job)
+                and receipt['native_adapter_verified'] is True and receipt['job_ids']==[str(job)]
+                and receipt['status']=='submitted' and node['effective_arguments']==declared['arguments']
+                and all(request[k] == declared['arguments'][k] for k in
+                        ('nodelist','partition','num_processes','memory_mb','walltime')))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def view_contract_status(state, step_id, incoming, current_goal=None, advisory_cache=False):
     node = state.get('nodes', {}).get(step_id, {})
     declared = execution_contract(incoming)
@@ -305,6 +351,13 @@ def view_contract_status(state, step_id, incoming, current_goal=None, advisory_c
         resource_status = 'receipt_identity_changed'
     else:
         resource_status = 'allocation_changed'
+    if (not matches and science_matches and canonical_changes == effective_changes == ['resource_review_id']
+            and receipt_status == 'recorded_review' and not walltime_changed
+            and _cdft_dispatch_receipt_matches(state, step_id, declared, canonical, current_goal)):
+        matches = True
+        resource_status = 'dispatch_review_id_confirmed'
+        if walltime_status == 'execution_record_unknown':
+            walltime_status = 'matches_submission_request'
     acceptance = 'contract_accepted' if matches else 'contract_not_accepted'
     if not effective_science:
         acceptance = 'effective_science_changed'

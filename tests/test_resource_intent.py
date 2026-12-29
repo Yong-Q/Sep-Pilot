@@ -67,3 +67,12 @@ def test_explicit_mpi_processes_are_native_cpu_controls_for_md():
     assert [(c['step_id'],c['field'],c['value']) for c in controls]==[('md','cpus',4)]
     controls=intent('cDFT使用8个CPU')['resource_constraints']
     assert [(c['step_id'],c['value']) for c in controls]==[('cdft',8)]
+
+
+def test_authorized_partition_node_pair_survives_queue_fallback():
+    for prefix in ['批准在', '授权在', '限 ']:
+        pins=intent(prefix+' compute 分区 node25 提交作业')['resource_pins']
+        assert pins['cdft']==dict(partition=['compute'],nodelist=['node25'])
+    assert intent('批准在 debug 分区 node04 或 node05 提交作业')['resource_pins']['md']['nodelist']==['node04','node05']
+    assert not intent('是否批准在 compute 分区 node25 提交？')['resource_pins']
+    assert not intent('建议在 compute 分区 node25 提交')['resource_pins']

@@ -167,6 +167,18 @@ def run_owner_review(actor, event, *, control_valid):
         if dossier.get("method_facts") == raw.get("method_facts"):
             dossier.pop("method_facts", None)
         review = dict(inspection_call_id=inspection_id, inspection=raw, validation_dossier=dossier)
+        if contract.get('tool') == 'run_cdft' and raw.get('controller_evidence'):
+            role.instructions += (
+                ' For cDFT, controller_evidence describes current attempt checks performed outside the file parser. '
+                'The cdft_native ownership and producer flags describe only what standalone file parsing could prove. '
+                'A matched_preparation_manifest ties the approved recipe and recorded input hashes to the inspected '
+                'files. Check it against the requested settings and report any unconfirmed links. A matching resource review ID '
+                'links scheduling records only and is not a new scientific condition or authorization. '
+                'Distinguish approved input settings from independently authenticated gas, force field or solver identity. '
+                'For a request limited to finite outputs, assess coverage, actual native inputs, units, values and any '
+                'discrepancies. If supported, request finish with the inspection ID and state limitations. '
+                'Do not require an unrelated certification or approval simply because the node awaits this review. '
+                'Never claim unobserved conditions or convergence, or waive missing required evidence.')
         batch = _prefetch_screening_batch(scope, paths, raw, dossier)
         if batch:
             review["returned_batch"] = batch

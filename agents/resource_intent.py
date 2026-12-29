@@ -18,7 +18,7 @@ _EXCLUDE = re.compile(
     r'\s*(?:节点|nodes?\s+)?\s*'
     rf'({_NODE}(?:\s*(?:和|与|及|、|,|，|\band\b)\s*{_NODE})*)', re.I)
 _PARTITION = re.compile(
-    r'(?:只使用|只用|使用|限定|指定|固定在|提交到|提交至|调度到|运行在|\buse\s+)'
+    r'(?:只使用|只用|使用|限定|指定|固定在|提交到|提交至|调度到|运行在|(?:批准|授权)(?:提交|运行)?在|(?<!限)限(?=\s)|\buse\s+)'
     r'\s*(?:可用的?|空闲的?)?\s*(?:Slurm\s+)?([a-z][a-z0-9_.-]*)\s*(?:分区|\bpartition\b)', re.I)
 
 
@@ -90,8 +90,13 @@ def resource_intent(goal, nodes):
             if not re.search(r'优先|尽量|建议|倾向|可以|可选|\bprefer\b|\bmaybe\b', clause, re.I):
                 partition = _PARTITION.search(clause)
                 if partition:
+                    # The scheduler may rank nodes only within the named placement.
+                    hosts = re.match(r'\s*(' + _NODE + r'(?:\s*(?:或者|或|、|\bor\b)\s*' +
+                                     _NODE + r')*)', clause[partition.end():], re.I)
                     for step in targets:
                         pins.setdefault(step, {})['partition'] = [partition[1]]
+                        if hosts:
+                            pins[step]['nodelist'] = re.findall(_NODE, hosts[1], re.I)
             if re.search(r'(?:核数|CPU|并行数|资源).{0,12}自动|(?:自动|智能(?:化)?)调度', clause, re.I):
                 for key in list(numeric):
                     if key[0] in targets and key[1] in {'cpus','workers'}:

@@ -90,3 +90,29 @@ def test_zeo_output_is_explicit_and_per_step(tmp_path):
     path=str(root/'chosen.csv')
     c=complete(dict(raw,expected_outputs=[path]),'one',tmp_path,root)
     assert c['arguments']['output_csv']==path and c['expected_outputs']==[path]
+
+
+def test_diameter_only_does_not_sample_or_impute_missing_properties(prepared,tmp_path,monkeypatch):
+    from agents.pore_facts import inspect_pore
+    module,inputs,requests=prepared
+    fake=tmp_path/'stub'
+    fake.write_text("""#!/bin/bash
+set -eu
+[[ "$1" == -ha && "$2" == -res && $# == 3 ]] || exit 9
+printf 'a.res 5.12345 2.34567 3.4\\n' > "${3%.cif}.res"
+""")
+    fake.chmod(0o700)
+    monkeypatch.setattr(module,'find_zeopp',lambda:str(fake))
+    work=tmp_path/'work'
+    module.submit_pore_analysis(cif_dir=str(inputs),work_dir=str(work),properties='diameters')
+    script=requests[0]['command']
+    assert ' -volpo ' not in script and ' -sa ' not in script
+    subprocess.run(['bash','-c',script],env={**os.environ,'SLURM_JOB_ID':'42'},check=True,timeout=10)
+    args=dict(properties='diameters',output_csv=str(work/'pore_results.csv'))
+    report=inspect_pore(tmp_path,work,args,dict(args,work_dir=str(work),n_mofs=8))
+    assert report['completed']==8 and report['n_samples'] is None and len(report['raw_sources'])==8
+    records = module.read_csv(args['output_csv'])
+    assert len(records) == 8 and all(x.df == 2.34567 and x.gsa is None for x in records)
+    assert set(report['rows'][0])=={'cif_name','di_A','df_A','dif_A'}
+    with pytest.raises(ValueError,match='selection'):
+        inspect_pore(tmp_path,work,args,dict(args,properties='all',work_dir=str(work),n_mofs=8))

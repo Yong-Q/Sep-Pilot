@@ -120,8 +120,14 @@ def inspect_runtime_health(tool, arguments, config, *, cwd=None, owned_root=None
         return result
     result['required_modules'] = list(profile['modules']) + [p[0] for p in profile['adapters']]
     try:
-        root = Path(config.project_root).resolve()
-        if root != project_root().resolve():
+        # An isolated deployment may keep runs outside the imported SDK. Never
+        # load from its package search path, even if every code alias matches.
+        root = project_root().resolve(strict=True)
+        workspace = Path(config.project_root).resolve()
+        if workspace != root and any(
+            (workspace / name).resolve() != root / name
+            for name in ('agents', 'bimem_agent', 'tools')
+        ):
             result['reason'] = 'sdk_root_mismatch'
             return result
         if owned_root is None:
@@ -133,11 +139,14 @@ def inspect_runtime_health(tool, arguments, config, *, cwd=None, owned_root=None
                 return result
             user = validate_scope_component(context['username'])
             session = validate_scope_component(context['conv_id'])
-            owned_root = root / 'runs' / user / session
+            owned_root = workspace / 'runs' / user / session
         owner = Path(owned_root).absolute()
         if owner.resolve() != owner or not owner.is_dir():
             raise ValueError('owner_unavailable')
-        selected = cwd if cwd is not None else arguments.get('job_work_dir', owner / 'cdft')
+        # A preflight before preparation has no run directory yet. Probe
+        # from the existing owner without creating files or masking a bad
+        # explicitly requested job_work_dir.
+        selected = cwd if cwd is not None else arguments.get('job_work_dir', owner)
         selected = validate_child_cwd(selected, owner)
         if not selected.is_dir():
             raise ValueError('cwd_unavailable')
@@ -180,6 +189,6 @@ def inspect_runtime_health(tool, arguments, config, *, cwd=None, owned_root=None
             reason=observed['reason'], python_version=observed['python_version'])
     except subprocess.TimeoutExpired:
         result.update(status='failed', reason='timeout')
-    except (OSError, ValueError, TypeError, KeyError, ImportError, PermissionError) as error:
+    except (OSError, ValueError, TypeError, KeyError, ImportError, RuntimeError) as error:
         result.update(status='failed', reason='probe_' + type(error).__name__)
     return result

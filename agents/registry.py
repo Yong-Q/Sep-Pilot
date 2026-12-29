@@ -927,6 +927,7 @@ def _exec_pore_analysis(p: Dict[str, Any]) -> Any:
         cif_dir=cif_dir or None,
         probe_radius=probe_radius,
         n_samples=n_samples,
+        properties=p.get('properties', 'all'),
         output_csv=output_csv or None,
         **{k: p[k] for k in ('partition','nodelist','memory_mb','walltime','cpus_per_task') if k in p},
     )
@@ -1945,6 +1946,8 @@ def _exec_check_job(p: Dict[str, Any]) -> Any:
     work_dir = p.get("work_dir", "")
     from .job_watch import get_watch
     record = get_watch().get(str(job_id)) or {}
+    if host == 'local' and not record.get('scheduler_host'):
+        host = ''
     if record and host and host != record.get('scheduler_host', ''):
         return {'blocked': True, 'error': 'host conflicts with the registered scheduler',
                     'next_action': 'Omit host to use the registered scheduler. A compute node is not the scheduler host.'}
@@ -2022,6 +2025,8 @@ def _exec_diagnose_job(p: Dict[str, Any]) -> Any:
     if context.get('username') and (record.get('username') != context['username']
             or record.get('conv_id') != context.get('conv_id')):
         return {'blocked': True, 'error': 'job does not belong to this user/conversation'}
+    if host == 'local' and not record.get('scheduler_host'):
+        host = ''
     if record:
         if host and host != record.get('scheduler_host', ''):
             return {'blocked': True, 'error': 'host conflicts with the registered scheduler',
@@ -2786,7 +2791,7 @@ def _exec_grep_search(p: Dict[str, Any]) -> Any:
     if not pattern:
         return {"error": "No pattern provided"}
     try:
-        cmd = ["grep", "-rHn", "--color=never", "-E", pattern, path]
+        cmd = ["grep", "-rHn", "--color=never", "-E", "-e", pattern, "--", path]
         if scoped and not Path(path).resolve().is_relative_to(session_root(context['conv_id'], context['username'])):
             exclusions = ['--exclude-dir=runs', '--exclude-dir=state', '--exclude-dir=logs', '--exclude-dir=.ssh',
                 '--exclude-dir=.aws', '--exclude-dir=.kube', '--exclude-dir=.codex',
@@ -3363,6 +3368,8 @@ _SCHEMAS = {
                 "memory_mb": {"type":"integer","minimum":64},
                 "cpus_per_task": {"type":"integer","minimum":1},
                 "walltime": {"type":"string","pattern":"^(?:[0-9]+-)?[0-9]+:[0-5][0-9]:[0-5][0-9]$"},
+                "properties": {"type":"string", "enum":["diameters","all"],
+                    "description":"Choose diameters for LCD, PLD or Dif and calculations using only these diameters. Runs -ha -res alone without sampling. Choose all (default) for any surface, density, accessible volume or void fraction request."},
                 "probe_radius": {"type": "number", "description": "探针半径 Å（默认1.525=He；CO2 用 1.65）"},
                 "n_samples": {"type": "integer", "description": "MC 采样数（默认 5000）"},
                 "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）"},

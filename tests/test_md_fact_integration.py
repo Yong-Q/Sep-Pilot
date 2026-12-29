@@ -204,3 +204,79 @@ def test_legacy_open_empty_md_artifacts_do_not_trigger_nfs_reader_open(tmp_path,
     monkeypatch.setattr(result_inspector.os, 'open', check)
     observed = result_inspector.inspect_md_run(tmp_path)
     assert not observed['ok'] and not observed['artifacts']
+
+
+@pytest.mark.parametrize('mutation', ['none', 'failed', 'no_energy', 'no_production', 'wrong_steps',
+                                      'wrong_mpi', 'foreign_receipt', 'missing_json', 'truncated_log'])
+def test_adapter_counts_one_run_not_duplicated_thermo_and_stdout(md_run, tmp_path, mutation):
+    candidate = node(md_run, 'md')
+    candidate['contract']['arguments']['production_steps'] = 40 if mutation == 'wrong_steps' else 8
+    candidate['resource_allocation'] = {'cpus': 4 if mutation == 'wrong_mpi' else 2}
+    result = md_run / 'md_result.json'
+    candidate['result']['result_json_path'] = str(tmp_path / 'elsewhere' if mutation == 'foreign_receipt' else result)
+    summary = dict(mode='md', success=mutation != 'failed',
+                   energy=None if mutation == 'no_energy' else 3.0,
+                   thermo_history={'headers': ['Step', 'Temp', 'TotEng'], 'text': 'Loop time of 1'})
+    if mutation == 'missing_json':
+        result.unlink()
+    else:
+        result.write_text(json.dumps(summary))
+    if mutation != 'no_production':
+        with (md_run / 'solver.log').open('a') as log:
+            log.write(_production_block().split('SEPPILOT_STAGE production end')[0]
+                      if mutation == 'truncated_log' else _production_block())
+    (md_run / 'thermo_history.json').write_text(json.dumps(summary['thermo_history']))
+    (md_run / 'logs').mkdir()
+    (md_run / 'logs/job.out').write_text(json.dumps(summary))
+    (md_run / 'other.log').write_text('Step Temp TotEng\n0 298 123\nLoop time of 1 on 2 procs for 8 steps\n')
+    dossier = build_validation_dossier(candidate, 'new-md', tmp_path / 'evidence')
+    valid = mutation == 'none'
+    assert dossier['verdict'] == ('pass' if valid else 'recover')
+    assert dossier['counts'] == dict(attempted=1, succeeded=int(valid), failed=int(not valid))
+    assert dossier['requires_agent_review']
+    assert dossier['method_facts']['finite_energy_and_completion'] is valid
+
+
+def test_legacy_md_log_does_not_treat_temperature_as_finite_energy():
+    from agents.result_validation import _classify_md
+    valid, facts, _ = _classify_md('Step Temp TotEng\n0 298 nan\nLoop time of 1 on 2 procs for 8 steps\n')
+    assert not valid and not facts['finite_energy']
+
+
+def test_md_dossier_identity_tracks_allocation_and_original_attempt_budget(md_run, tmp_path):
+    candidate = node(md_run, 'md')
+    candidate['resource_allocation'] = {'cpus': 2}
+    candidate['result']['stage_budgets'] = {'production_steps': 8}
+    (md_run / 'md_result.json').write_text('{"success":true,"mode":"md","energy":4}')
+    with (md_run / 'solver.log').open('a') as log:
+        log.write(_production_block())
+    def validate():
+        return build_validation_dossier(candidate, 'test-identity', tmp_path / 'evidence')
+    good = validate()
+    assert good['verdict'] == 'pass'
+    candidate['resource_allocation']['cpus'] = 3
+    wrong_ranks = validate()
+    candidate['resource_allocation']['cpus'] = 2
+    candidate['result']['stage_budgets']['production_steps'] = 20
+    wrong_steps = validate()
+    assert wrong_ranks['verdict'] == wrong_steps['verdict'] == 'recover'
+    assert len({d['evidence_call_id'] for d in (good, wrong_ranks, wrong_steps)}) == 3
+
+
+@pytest.mark.parametrize('mutation', ['none', 'mismatch', 'foreign', 'changed_log', 'symlink'])
+def test_md_reader_source_is_bound_to_log_and_local_trajectory(md_run, mutation):
+    from bimem_agent.result_inspector import inspect_md_run
+    sidecar = md_run / 'thermo_history.json'
+    sidecar.write_text('{"blocks":[]}')
+    declared = {'path':str(sidecar), 'bytes':sidecar.stat().st_size,
+                'sha256':hashlib.sha256(sidecar.read_bytes()).hexdigest()}
+    history = {'artifact':declared, 'source_sha256':hashlib.sha256((md_run/'solver.log').read_bytes()).hexdigest()}
+    if mutation == 'mismatch': declared['sha256'] = '0'*64
+    if mutation == 'foreign': declared['path'] = '/tmp/foreign.json'
+    if mutation == 'changed_log': history['source_sha256'] = '0'*64
+    if mutation == 'symlink':
+        sidecar.rename(md_run/'other.json')
+        sidecar.symlink_to(md_run/'other.json')
+    (md_run/'md_result.json').write_text(json.dumps(dict(mode='md',success=True,energy=2,thermo_history=history)))
+    observed = inspect_md_run(md_run)
+    assert ('thermo_history.json' in observed['artifacts']) == (mutation=='none')

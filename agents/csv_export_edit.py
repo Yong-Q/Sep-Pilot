@@ -202,7 +202,7 @@ def _encoded(value):
 _TABLE_ATTRIBUTES = frozenset((
     "DictReader DictWriter reader writer writerow writerows writeheader fieldnames dump dumps "
     "path basename splitext makedirs mkdir parent stem open read read_text read_bytes write "
-    "adjusted quantize scaleb floor ceil log log10 sqrt exp isfinite mean median stdev "
+    "as_tuple digits is_finite is_zero name removesuffix removeprefix adjusted quantize scaleb floor ceil log log10 sqrt exp isfinite mean median stdev "
     "append extend sort get keys items values setdefault issubset join replace split splitlines "
     "strip lstrip rstrip startswith endswith lower upper casefold sub search fullmatch group I"
 ).split())

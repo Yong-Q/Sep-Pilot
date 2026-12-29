@@ -71,7 +71,16 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             return getattr(main, '_api_turn_id', None) == turn
     identity_fields = ('token', 'attempt_id', 'job_ids', 'contract', 'result_ref', 'result',
                        'status', 'jobs_confirmed_terminal', 'tool_returned', 'dispatch_phase', 'started_at')
+    if is_cdft:
+        identity_fields += ('effective_arguments', 'resource_review', 'resource_allocation', 'validation_dossier')
     identity = {key: copy.deepcopy(node.get(key)) for key in identity_fields}
+    upstream, upstream_identity = None, {}
+    if is_cdft:
+        preparation = (node['contract'].get('input_bindings') or {}).get('input_dir')
+        if isinstance(preparation, dict) and isinstance(preparation.get('step_id'), str):
+            upstream = preparation['step_id']
+            upstream_node = state['nodes'].get(upstream) or {}
+            upstream_identity = {key: copy.deepcopy(upstream_node.get(key)) for key in identity_fields + ('phase',)}
     ledger = RecoveryGate(path=runtime.root / 'recovery_state.json')
     ledger_fields = ('attempt_id', 'tool', 'params', 'fingerprint', 'job_ids', 'status', 'last_result')
     watch_fields = ('username', 'conv_id', 'tool', 'attempt_id', 'recovery_key',
@@ -99,6 +108,8 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
                 or visible.get('plan_version') != state.get('plan_version')
                 or visible.get('goal_contract') != state.get('goal_contract')
                 or native_current != native_binding
+                or any((visible['nodes'].get(upstream) or {}).get(key) != value
+                       for key, value in upstream_identity.items())
                 or any(current_node.get(key) != value for key, value in identity.items())):
             raise ValueError('owned result inspection was superseded or its native attempt changed')
 
@@ -126,6 +137,10 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
         current()
         return result
     if is_cdft:
+        if node.get('status') in {'running', 'waiting_jobs', 'pending'}:
+            return dict(status='not_ready', read_only=True, executed=False, step_id=step_id,
+                        node_status=node['status'], job_ids=node.get('job_ids') or [],
+                        next_action='Wait for the existing job notification. No result inspection or new submission is needed.')
         return _inspect_cdft_dossier(runtime,state,node,goal,step_id,current)
     proof = runtime._gcmc_result_repair_proof(step_id, token, inspection=True)
     current()
@@ -174,6 +189,66 @@ def _inspect_analysis(runtime, state, step_id, goal):
     from .scientific_review import _paired_source
     source, _ = _paired_source(state, step_id, runtime.root, 2 * 1024**2)
     return dict(receipt, status='inspected', metrics=source['method_facts']['paired_metrics'])
+
+
+def _cdft_preparation_context(state, node, files, sources, attempt):
+    """Attach a linked, approved input recipe only when its actual bytes match."""
+    from .local_preparation_recovery import checkpoint_call_witness
+    from .recovery import result_object
+    from .report_recovery import _same
+    from .workflow_patch import execution_contract
+
+    contract = node['contract']
+    binding = (contract.get('input_bindings') or {}).get('input_dir')
+    if not isinstance(binding, dict) or not binding.get('step_id'):
+        return {'status': 'not_bound'}, []
+    step = binding['step_id']
+    upstream = state['nodes'].get(step) or {}
+    approved = [c for c in state['goal_contract'].get('approved_nodes', []) if c.get('step_id') == step]
+    producer = upstream.get('contract') or {}
+    ref = upstream.get('result_ref') or {}
+    cid = ref.get('call_id')
+    if (step not in contract.get('depends_on', []) or upstream.get('status') != 'succeeded'
+            or upstream.get('phase') != 'finish' or producer.get('tool') != 'run_cdft'
+            or producer.get('arguments', {}).get('action') != 'inputs'
+            or len(approved) != 1 or execution_contract(approved[0]) != execution_contract(producer)
+            or not isinstance(cid, str) or not cid.isalnum()
+            or ref.get('evidence_path') != str(files.root / 'evidence' / (cid + '.json'))):
+        return {'status': 'unconfirmed'}, []
+    call, fact = files.read(ref['evidence_path'], as_json=True)
+    result = result_object(call.get('result'))
+    manifest = result.get('input_manifest') or {}
+    args = upstream.get('effective_arguments') or producer['arguments']
+    if (call.get('call_id') != cid or call.get('tool') != 'run_cdft' or call.get('failed') is not False
+            or not _same(call.get('params'), args) or not _same(result, result_object(upstream.get('result')))
+            or result.get('submitted') is not False or result.get('input_dir') != attempt['input_dir']
+            or manifest.get('verification') != 'fresh_recipe_byte_comparison'
+            or manifest.get('input_dir') != attempt['input_dir']
+            or not _same(manifest.get('items'), sources)):
+        return {'status': 'unconfirmed'}, []
+    witness = checkpoint_call_witness(files, ref['checkpoint_path'], call, step_id=step, require_result_hash=True)
+    recipe = manifest.get('native_recipe') or {}
+    return {'status': 'matched_preparation_manifest', 'step_id': step, 'call_id': cid,
+            'sources': [{k: f[k] for k in ('path','size','sha256')} for f in (fact,witness)],
+            'matched_input_files': len(sources), 'bulk_density_unit': manifest.get('bulk_density_unit'),
+            'recipe': {k: recipe[k] for k in ('gases','temperature','bulk_densities','framework_charge','ngrid','dl')
+                       if k in recipe},
+            'scope': 'Recorded preparation recipe and submitted input hashes. No independent physical model certification.'}, [fact,witness]
+
+
+def _cdft_resource_context(node, attempt):
+    """Report receipt consistency only, without granting or inferring approval."""
+    args = attempt['arguments']
+    review = node.get('resource_review') or {}
+    allocation = node.get('resource_allocation') or {}
+    review_id = args.get('resource_review_id')
+    if not isinstance(review_id, str) or not review_id:
+        return {'status': 'not_observed'}
+    consistent = (isinstance(review, dict) and isinstance(allocation, dict)
+                  and review.get('status') == 'ready' and allocation.get('budget_final') is True
+                  and review.get('resource_review_id') == allocation.get('resource_review_id') == review_id)
+    return {'status': 'matching_review_id' if consistent else 'unconfirmed_review_id',
+            'effective_review_id': review_id}
 
 
 def _inspect_cdft_dossier(runtime,state,node,goal,step_id,current):
@@ -256,6 +331,14 @@ def _inspect_cdft_dossier(runtime,state,node,goal,step_id,current):
                     values[str(directory)]=sorted(entries)
                 finally:os.close(fd)
             return values
+        try:
+            preparation, witnesses = _cdft_preparation_context(state, node, files, sources, attempt)
+        except (KeyError, ValueError, TypeError, OSError, AttributeError):
+            preparation, witnesses = {'status': 'unconfirmed'}, []
+        if total + sum(f['size'] for f in witnesses) <= 128*1024*1024 and len(observed) + len(witnesses) <= 1024:
+            observed.extend(witnesses)
+        else:
+            preparation = {'status': 'unconfirmed'}
         members=membership()
         if (sorted(n[:-4] for n in members[str(source)] if n.endswith('.dat'))!=sorted(names)
                 or sorted(n[:-4] for n in members[str(work/'input')] if n.endswith('.dat'))!=sorted(quality.get('input_materials',[]))
@@ -286,8 +369,19 @@ def _inspect_cdft_dossier(runtime,state,node,goal,step_id,current):
         if membership()!=members:raise ValueError('native cDFT input membership changed after inspection')
         current()
         provenance={'attempt':attempt,'dossier':dossier_fact,'native_files':observed,'absent':absent,'membership':members}
+        # These are checks performed above by the controller. Preserve the
+        # separate file parser's limits and original method_facts verbatim.
+        binding = {'scope': 'current approved cDFT submit step and completed attempt only',
+                   'execution_call_id': attempt['execution_call_id'], 'job_id': attempt['job_id'],
+                   'attempt_id': attempt['attempt_id'], 'job_ownership_verified': True,
+                   'execution_receipt_and_checkpoint_matched': True,
+                   'scheduler_and_ledger_matched': True, 'native_source_hashes_rechecked': True,
+                   'resource_review': _cdft_resource_context(node, attempt),
+                   'preparation': preparation,
+                   'limitations': 'No independent solver build, gas identity, force-field validation or convergence certification.'}
         return {'status':'inspected','read_only':True,'no_resubmission':True,
             'workflow_id':runtime.workflow_id,'owner':[runtime.username,runtime.conv_id],
+            'controller_evidence': binding,
             'step_id':step_id,'token':node['token'],'attempt_id':node['attempt_id'],'job_ids':node['job_ids'],
             'plan_version':state['plan_version'],'goal_version':goal['version'],'contract':copy.deepcopy(node['contract']),
             'source_execution_call_id':attempt['execution_call_id'],
