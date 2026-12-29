@@ -65,7 +65,7 @@ def local_data_export(arguments):
         elif isinstance(item, ast.Name) and item.id in {'exec', 'eval', '__import__', 'compile'}:
             return False
     return bool(modules & {'csv', 'json'}) and modules <= {
-        'csv', 'json', 'math', 'pathlib', 'statistics', 'decimal', 'collections', 'itertools', 'operator', 'os', 'os.path', 're'}
+        'csv', 'json', 'math', 'pathlib', 'statistics', 'decimal', 'fractions', 'collections', 'itertools', 'operator', 'os', 'os.path', 're'}
 
 
 def obvious_sandbox_path_issues(script):

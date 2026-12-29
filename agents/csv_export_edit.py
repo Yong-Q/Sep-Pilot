@@ -202,7 +202,7 @@ def _encoded(value):
 _TABLE_ATTRIBUTES = frozenset((
     "DictReader DictWriter reader writer writerow writerows writeheader fieldnames dump dumps "
     "path basename splitext makedirs mkdir parent stem open read read_text read_bytes write "
-    "as_tuple digits is_finite is_zero name removesuffix removeprefix adjusted quantize scaleb floor ceil log log10 sqrt exp isfinite mean median stdev "
+    "numerator denominator as_tuple digits is_finite is_zero name removesuffix removeprefix adjusted quantize scaleb floor ceil log log10 sqrt exp isfinite mean median stdev "
     "append extend sort get keys items values setdefault issubset intersection update join replace split splitlines "
     "strip lstrip rstrip startswith endswith lower upper casefold sub search fullmatch group I"
 ).split())
@@ -385,6 +385,18 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
                     preserved_fields.update(id(item) for item in ast.walk(fn)
                         if isinstance(item, ast.Attribute) and item.attr in _READER_FIELDS)
 
+    # A dictionary bound to a literal or comprehension can supply the
+    # lookup key for sorted(). No reflective attribute access is permitted.
+    mappings = {n.targets[0].id for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) and len(n.targets) == 1
+                and isinstance(n.targets[0], ast.Name) and isinstance(n.value, (ast.Dict, ast.DictComp))}
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'sorted':
+            for kw in call.keywords:
+                if (kw.arg == 'key' and isinstance(kw.value, ast.Attribute)
+                        and kw.value.attr == '__getitem__' and isinstance(kw.value.value, ast.Name)
+                        and kw.value.value.id in mappings):
+                    preserved_fields.add(id(kw.value))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith('/'):
             if id(node) not in path_fragments:
@@ -410,6 +422,13 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
         if isinstance(node, ast.Name) and node.id in {
                 'getattr', 'setattr', 'delattr', 'vars', 'globals', 'locals', 'breakpoint', '__builtins__'}:
             raise ValueError('dynamic access')
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'write_text'):
+            output = literal(node.func.value)
+            if output not in outputs or output in writes:
+                raise ValueError('unapproved file write')
+            writes.add(output)
+            preserved_fields.add(id(node.func))
         if (isinstance(node, ast.Attribute) and node.attr not in _TABLE_ATTRIBUTES
                 and id(node) not in preserved_fields):
             raise ValueError('unsupported side effect')
@@ -446,7 +465,7 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     return labels, rows
 
 
-def _table_delta(left, right, metric, source_header=()):
+def _table_delta(left, right, metric, source_header=(), *, ranking=False):
     """Remove only a verified additive change before comparing all fields."""
     old, = [o for o in left['declared_outputs'] if o['format'] == 'csv']
     new, = [o for o in right['declared_outputs'] if o['format'] == 'csv']
@@ -458,8 +477,10 @@ def _table_delta(left, right, metric, source_header=()):
             or len(set(updated)) != len(updated) or [c for c in updated if c in cols] != cols):
         return False
     added = set(updated) - set(cols)
-    if (len(added) > 1 or (not added and (a == b or not metric))
-            or (metric and added and added != {metric})):
+    ranked = {c for c in added if re.search(r'(?:^rank_|_rank(?:_desc|_asc)?$|排名$|名次$)', c, re.I)}
+    paired_rank = ranking and len(added) == 2 and len(ranked) == 1
+    if (len(added) > 1 and not paired_rank or (not added and (a == b or not metric))
+            or (metric and added and (added - ranked if paired_rank else added) != {metric})):
         return False
     outputs = left['declared_outputs']
     if len(outputs) == 2 and metric:
@@ -507,7 +528,7 @@ def pending_table_extension(existing, changes, goal, runtime, message):
     if (re.search(r'不|暂停|确认|禁止|取消|能否|是否|如果|暂缓|拒绝|考虑|别|先等|等待|假设|或者|示例|例如|停止|撤回|勿|仅讨论|重算|重新提交|'
                   r'[?？“”‘’"\x27\x60]|\b(?:not|never|no|pause|if|wait|cancel|instead|could|without|confirm|approve|maybe|should|would|or|example)\b', text, re.I)
             or not re.search(r'继续|直接执行|\b(?:proceed|continue)\b', text, re.I)
-            or not re.search(r'结果表|表格|同一表|\b(?:table|csv)\b', text, re.I)
+            or not re.search(r'结果表|表格|同一(?:张|份)?表|\b(?:table|csv)\b', text, re.I)
             or not re.search(r'增加|添加|追加|新增|\b(?:add|append|include)\b', text, re.I)):
         return None
     labels = re.findall(r'(?:增加|添加|追加|新增|\b(?:add|append|include)\s+(?:the\s+)?)\s*'
@@ -517,12 +538,14 @@ def pending_table_extension(existing, changes, goal, runtime, message):
             r'\b(?:add|append|include)\b[^.,;]{1,64}\b(?:metric|column|field)\b', text, re.I)):
         return None
     try:
-        return _pending_table_receipt(existing, changes, goal, runtime, message, labels[0] if labels else None)
+        ranking = bool(re.search(r'排序|名次|排名|\brank(?:s|ing)?\b', text, re.I))
+        return _pending_table_receipt(existing, changes, goal, runtime, message, labels[0] if labels else None,
+                                      ranking=ranking)
     except (ValueError, TypeError, AttributeError, IndexError, KeyError, SyntaxError, RecursionError, OverflowError):
         return None
 
 
-def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
+def _pending_table_receipt(existing, changes, goal, runtime, message, metric, *, ranking=False):
     from pathlib import Path
 
     change, = changes
@@ -575,7 +598,7 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
             or not dest.is_absolute() or dest.exists() or dest.is_symlink()
             or len(outputs) not in (1, 2) or any(Path(o['name']).name != o['name'] for o in outputs)
             or prior['expected_outputs'] != [str(dest / 'artifacts' / o['name']) for o in outputs]
-            or not _table_delta(left, right, metric, (evidence or {}).get('header', ()))
+            or not _table_delta(left, right, metric, (evidence or {}).get('header', ()), ranking=ranking)
             or _encoded(prior) != _encoded(proposed)):
         return None
     original = before['arguments']
@@ -584,9 +607,14 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
     extra = set(new_csv['required_columns']) - set(old_csv['required_columns'])
     verification = {}
     if extra:
-        column, = extra
+        column = next((name for name in new_csv['required_columns'] if name in extra
+                       and not re.search(r'(?:^rank_|_rank(?:_desc|_asc)?$|排名$|名次$)',name,re.I)), None)
+        if column is None:
+            column, = extra
         verification['preserve_table'] = dict(column=column, name=old_csv['name'],
             script_sha256=hashlib.sha256(original['script'].encode()).hexdigest())
+        if len(extra) > 1:
+            verification['preserve_table']['extra_columns'] = sorted(extra)
         if evidence:
             verification['preserve_table']['supplied_source'] = {
                 k: evidence[k] for k in ('path', 'sha256')}

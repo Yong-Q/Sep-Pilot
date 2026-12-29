@@ -25,15 +25,17 @@ def compare_csv(old, new, extra):
         return csv.reader(io.StringIO(data.decode('utf-8-sig'), newline=''), strict=True)
     before, after = rows(old), rows(new)
     left, right = next(before), next(after)
-    if (not left or not extra or extra in left or len(set(left)) != len(left)
-            or right.count(extra) != 1 or [x for x in right if x != extra] != left):
+    extras = {extra} if isinstance(extra, str) else set(extra)
+    if (not left or not extras or len(extras)>2 or not all(extras) or extras.intersection(left)
+            or len(set(left)) != len(left) or any(right.count(x)!=1 for x in extras)
+            or [x for x in right if x not in extras] != left):
         raise ValueError('a column edit changed the original header')
-    index = right.index(extra)
+    retained = [i for i, label in enumerate(right) if label not in extras]
     count = 0
     for row in before:
         current = next(after)
         if (len(row) != len(left) or len(current) != len(right)
-                or current[:index] + current[index+1:] != row):
+                or [current[i] for i in retained] != row):
             raise ValueError('a column edit changed existing data')
         count += 1
     if not count or next(after, None) is not None:
@@ -61,7 +63,7 @@ def verify_extension(root, prior, result, proof, execute):
         if not inputs(result) or inputs(original) != inputs(result):
             raise ValueError('comparison input identity changed')
         baseline = _artifact(root, original, name)
-        count = compare_csv(baseline, expected, proof['column'])
+        count = compare_csv(baseline, expected, proof.get('extra_columns', proof['column']))
         return original, dict(ok=True, rows=count, column=proof['column'],
                     before_sha256=hashlib.sha256(baseline).hexdigest(),
                     after_sha256=hashlib.sha256(expected).hexdigest())

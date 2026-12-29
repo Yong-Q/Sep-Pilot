@@ -134,3 +134,54 @@ with open('/output/out.csv', 'w') as stream:
     after['script'] = script.replace("row['initial'] = 1", "row['initial'] = 1\n    "+expression)
     after['declared_outputs'][0]['required_columns'].append('specific')
     assert _table_delta(before, after, 'specific') == accepted
+
+
+@pytest.mark.parametrize('request_rank,extras,accepted', [
+    (False, ['volume', 'volume_rank'], False),
+    (True, ['volume', 'volume_rank'], True),
+    (True, ['volume', 'other'], False),
+    (True, ['volume', 'volume_rank', 'other'], False),
+])
+def test_metric_and_companion_rank_require_a_ranking_request(request_rank, extras, accepted):
+    code = """import csv
+from fractions import Fraction
+with open('/inputs/t.csv') as f:
+    rows = list(csv.DictReader(f))
+columns = ['material','q']
+with open('/output/out.csv', 'w') as f:
+    csv.DictWriter(f,fieldnames=columns).writerows(rows)
+"""
+    cols = ['material','q']
+    left = dict(script=code,input_files=[dict(format='csv',input_id='t')],
+                declared_outputs=[dict(format='csv',name='out.csv',required_columns=cols)])
+    right = deepcopy(left)
+    right['declared_outputs'][0]['required_columns'] += extras
+    right['script'] = code.replace("['material','q']", repr(cols + extras))
+    assert _table_delta(left, right, 'volume', ranking=request_rank) is accepted
+
+
+def test_companion_rank_preserves_original_values_and_order():
+    old = b'id,value\na,2\nb,4\n'
+    new = b'id,ratio,value,ratio_rank\na,2,2,1\nb,1,4,2\n'
+    assert compare_csv(old, new, ['ratio','ratio_rank']) == 2
+    for invalid in (new.replace(b'a,2,2',b'a,2,3'), new.replace(b',ratio_rank',b',other')):
+        with pytest.raises(ValueError):
+            compare_csv(old, invalid, ['ratio','ratio_rank'])
+
+
+@pytest.mark.parametrize('method,ok', [('__getitem__',True),('__delitem__',False),('__getattribute__',False)])
+def test_sort_key_can_only_read_mapping(method,ok):
+    from agents.csv_export_edit import _table_labels
+    code = """import csv, json
+from pathlib import Path
+with open('/inputs/t.csv') as f:
+    items = {r['material']:r['q'] for r in csv.DictReader(f)}
+order = sorted(items,key=items.METHOD)
+Path('/output/rank.json').write_text(json.dumps(order))
+""".replace('METHOD',method)
+    args = dict(script=code,input_files=[dict(format='csv')],declared_outputs=[dict(format='json')])
+    if ok:
+        _table_labels(args,{'/inputs/t.csv'},{'/output/rank.json'})
+    else:
+        with pytest.raises(ValueError):
+            _table_labels(args,{'/inputs/t.csv'},{'/output/rank.json'})
