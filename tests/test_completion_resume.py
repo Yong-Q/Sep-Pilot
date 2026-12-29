@@ -69,3 +69,50 @@ def test_only_existing_unanswered_current_result_is_recovered(interrupted,change
     if changed=='step':event['payload']['step_id']='other'
     if changed=='old_status':actor.context['answer_delivery']['workflow_status']['complete']=True
     assert pending_completion(event,state,actor,'u','c') == (changed in ('none','retry'))
+
+
+def test_restart_dispatch_claim_is_not_archived_by_next_sweep(interrupted, monkeypatch):
+    import asyncio
+    from agents.lifecycle import LifecycleStore
+    from agents import job_watch
+    monkeypatch.setattr(job_watch.JobWatch, 'start', lambda self:self)
+    import api
+
+    event,state,actor=interrupted
+    store=LifecycleStore(actor._evidence_root.parent/'lifecycle.json')
+    store.initialize()
+    identity=event['event_id']
+    store.emit(event['kind'],event['payload'],event_id=identity)
+    actor._lifecycle_store=store
+    actor._runtime_snapshot=lambda: copy.deepcopy(state)
+    actor.goal_contract.version=1
+    actor._pending_workflow_patch=None
+    actor._pending_user_interaction=None
+    actor._awaiting_plan_approval=False
+    actor._current_line_id='c'
+    conv=SimpleNamespace(username='u',conv_id='c',session=actor,current_uid='pre_restart',
+                         interrupt_requested=False,interrupt_message='',is_processing=False,last_progress_at=0)
+    runtime=SimpleNamespace(tick=lambda *args:None)
+    monkeypatch.setattr(api,'_ensure_workflow_runtime',lambda _:runtime)
+    monkeypatch.setattr(api,'_watch',SimpleNamespace(list=lambda:[]))
+    monkeypatch.setattr(api,'_PROCESS_STARTED_AT',store.snapshot()['events'][identity]['time']+1)
+    scheduled=[]
+    monkeypatch.setattr(api,'_schedule_lifecycle',lambda coro:scheduled.append(coro))
+    def dispatch():
+        asyncio.run(api._dispatch_conversation_lifecycle('u',conv,store))
+    try:
+        dispatch()
+        first=store.snapshot()['events'][identity]
+        assert first['supervisor']=='processing' and first['main_chat']=='pending'
+        dispatch()
+        assert store.snapshot()['events'][identity]==first
+        store.receipt(identity,'supervisor','delivered',{'next_action':'verified_complete'})
+        dispatch()
+        second=store.snapshot()['events'][identity]
+        assert second['main_chat']=='processing' and conv.is_processing
+        dispatch()
+        assert store.snapshot()['events'][identity]==second
+        assert len(scheduled)==2
+    finally:
+        for coro in scheduled:
+            coro.close()
