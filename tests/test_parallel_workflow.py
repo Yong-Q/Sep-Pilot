@@ -3489,3 +3489,32 @@ def test_activation_recovery_racing_foreground_commit(factory, tmp_path, monkeyp
         assert recovery['details']['no_additional_dispatch']
     blocked = [e for e in current['outbox'].values() if e['kind'] == 'activation_blocked']
     assert len(blocked) == (0 if same_approval else 1)
+
+
+def test_profile_gap_waits_for_changed_policy_without_repeated_reviews(factory, tmp_path, monkeypatch):
+    work = tmp_path / 'profile-work'
+    work.mkdir()
+    rt = factory([node('compute', tool='run_cdft', args={
+        'action': 'pipeline', 'cif_dir': str(tmp_path / 'inputs'), 'gas': 'Kr',
+        'temperature': 298, 'job_work_dir': str(work)}, outputs=[str(work / 'result.csv')])])
+    rt.start(1)
+    calls = []
+    from bimem_agent import paths
+    policy = tmp_path/'site.json'
+    monkeypatch.setattr(paths, 'RUNTIME_CONFIG_PATH', policy)
+    def missing(request):
+        calls.append(request)
+        return dict(status='waiting_resources', retryable=False, retry_on_profile_change=True,
+                    workload_budget=dict(status='needs_memory_evidence'))
+    rt.main._on_resource_review = missing
+    rt.main.registry.get('run_cdft').execute = lambda args: pytest.fail('unverified submission')
+    for index, fingerprint in enumerate(['first', 'second'], 1):
+        policy.write_text(json.dumps({'resource_policy': {
+            'workload_profiles': {'run_cdft': {'basis': fingerprint}}}}))
+        rt.tick()
+        eventually(lambda: len(calls)==index and rt.snapshot()['nodes']['compute']['status']=='needs_resources')
+        for future in list(rt.futures.values()):
+            future.result(timeout=5)
+        assert rt.snapshot()['nodes']['compute']['resource_retry_at'] is None
+        rt.tick()
+        assert len(calls) == index

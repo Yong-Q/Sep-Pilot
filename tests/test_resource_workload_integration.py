@@ -90,3 +90,24 @@ def test_operator_cap_and_step_scoped_user_constraint(tmp_path, monkeypatch):
     private['workload_profiles']['run_cdft']['worker_cap']=5
     req['resource_constraints']=[{'step_id':'unrelated','source':'user','field':'cpus','kind':'max','value':1,'basis':'different branch'}]
     assert allocate_reviewed_resources(s,req,receipt)['resource_allocations']['batch']['cpus']==5
+
+
+def test_mixture_profile_is_selected_as_one_unit_and_the_model_cannot_fill_a_gap(tmp_path, monkeypatch):
+    from agents.resource_review import run_resource_review
+    s, req, receipt, private, _ = setup(tmp_path, monkeypatch)
+    single = private['workload_profiles']['run_cdft']
+    small = dict(single, max_gases=2, max_grid_points=64000, per_worker_mb=1792)
+    private['workload_profiles']['run_cdft'] = [single, small]
+    bounds = req['nodes'][0]['workload_facts']['native_bounds']
+    bounds['max_gases'] = 2
+    block = run_resource_review(s, req)
+    assert block['retryable'] is False and block['retry_on_profile_change']
+    assert block['workload_budget']['required_native_bounds'] == bounds
+    assert not allocate_reviewed_resources(s, req, receipt)['resource_allocations']
+    bounds['max_grid_points'] = 64000
+    allowed = allocate_reviewed_resources(s, req, receipt)
+    assert allowed['status'] == 'ready'
+    from agents.workload_budget import _digest
+    assert allowed['resource_allocations']['batch']['memory_profile_sha256'] == _digest(small)
+    small['executable_sha256'] = 'f'*64
+    assert not allocate_reviewed_resources(s, req, receipt)['resource_allocations']

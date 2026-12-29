@@ -20,6 +20,7 @@ zeo++0.3 选项约束（防回归，勿改动）：
 每个 CIF 独立容错（一个失败不影响其余），结果统一收集成 CSV。
 """
 
+import hashlib
 import os
 import sys
 import shlex
@@ -240,6 +241,9 @@ def submit_pore_analysis(
         f'xargs -0 -P "$WORKERS" -I{{}} bash -c \'run_one "$@"\' _ {{}}'
     )
 
+    zeo_flags = '-ha -res'
+    if not diameters_only:
+        zeo_flags += ' -sa "$PROBE" "$PROBE" "$NSAMP" -volpo "$PROBE" "$PROBE" "$NSAMP"'
     command = "\n".join([
         "#!/bin/bash",
         "set -euo pipefail",
@@ -260,11 +264,7 @@ def submit_pore_analysis(
         "  local d=\"$OUT/$stem\"",
         "  mkdir -p \"$d\"",
         "  cp \"$cif\" \"$d/${stem}.cif\"",
-        *(['  ( cd "$d" && "$ZEO" -ha -res "${stem}.cif" > zeopp.log 2>&1 )']
-          if diameters_only else [
-        "  ( cd \"$d\" && \"$ZEO\" -ha -res -sa \"$PROBE\" \"$PROBE\" \"$NSAMP\" \\",
-        "        -volpo \"$PROBE\" \"$PROBE\" \"$NSAMP\" \"${stem}.cif\" > zeopp.log 2>&1 )",
-        ]),
+        '  ( cd "$d" && "$ZEO" ' + zeo_flags + ' "${stem}.cif" > zeopp.log 2>&1 )',
         "  local rc=$?",
         # 独立容错：单个 CIF 失败不杀整个批
         "  if [ $rc -ne 0 ]; then",
@@ -312,6 +312,8 @@ def submit_pore_analysis(
         result["output_csv"] = csv_path
         result["n_mofs"] = n_mofs
         result["properties"] = properties
+        # Bind the generated command, before any post-run inspection, to this receipt.
+        result["zeo_command_sha256"] = hashlib.sha256(command.encode()).hexdigest()
         result["message"] = (
             f"✅ Zeo++ {'批处理' if n_mofs > 1 else '单结构'}已提交 (job {result.get('job_id','?')})："
             + (f"{n_mofs} 个 CIF，仅计算孔径。" if diameters_only else

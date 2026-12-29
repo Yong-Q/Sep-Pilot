@@ -1,10 +1,47 @@
 """Reconcile Zeo++ summary rows against the attempt's own raw output."""
 import csv
 import io
+import hashlib
+import re
 import math
 from pathlib import Path
 
 from .ml_dataset import read_owned
+
+
+def _dispatch_evidence(root, work, arguments, result, diameters):
+    """Check the tool-generated command and its completion marker on this attempt."""
+    if 'zeo_command_sha256' not in result:
+        return {}  # Legacy dossiers must stay exactly reproducible.
+    path = Path(result['script'])
+    if path.parent != work:
+        raise ValueError('Zeo++ script outside its attempt')
+    script, source = read_owned(root, path, limit=2*1024**2)
+    marker, done = read_owned(root, work/'job.done', limit=128)
+    if not result.get('job_id') or marker.decode().strip() != str(result['job_id']):
+        raise ValueError('Zeo++ completion marker differs from submitted job')
+    # render_sbatch_script appends the command after the scheduler preamble.
+    _, separator, body = script.partition(b'\n\n#!/bin/bash\n')
+    command = b'#!/bin/bash\n' + body.removesuffix(b'\n')
+    if not separator or hashlib.sha256(command).hexdigest() != result['zeo_command_sha256']:
+        raise ValueError('Zeo++ submission command changed')
+    text = command.decode()
+    flags = '-ha -res'
+    evidence = dict(high_accuracy=True, job_id=str(result['job_id']),
+                    submitted_script=source, completion_marker=done)
+    if not diameters:
+        probes = re.findall(r'^PROBE="([^"]+)"$', text, re.M)
+        samples = re.findall(r'^NSAMP="([0-9]+)"$', text, re.M)
+        if (len(probes) != 1 or float(probes[0]) != arguments.get('probe_radius', 1.525)
+                or samples != [str(arguments.get('n_samples', 5000))]):
+            raise ValueError('Zeo++ submitted sampling conditions differ from plan')
+        flags += ' -sa "$PROBE" "$PROBE" "$NSAMP" -volpo "$PROBE" "$PROBE" "$NSAMP"'
+        evidence['channel_radius_A'] = float(probes[0])
+    invocations = [line.strip() for line in text.splitlines() if '"$ZEO"' in line]
+    expected = '( cd "$d" && "$ZEO" ' + flags + ' "${stem}.cif" > zeopp.log 2>&1 )'
+    if invocations != [expected]:
+        raise ValueError('Zeo++ command flags differ from selected analysis')
+    return dict(dispatch=evidence)
 
 
 def inspect_pore(root, work, arguments, result):
@@ -73,7 +110,8 @@ def inspect_pore(root, work, arguments, result):
                 if not math.isfinite(value) or value < 0 or float(row[field]) not in (value, float(f'{value:.4f}')):
                     raise ValueError(f'Zeo++ {name} {field} does not match raw output')
             raw_sources.append(fact)
-    return dict(source=source, raw_sources=raw_sources if len(rows)<=24 else [],
+    return dict(**_dispatch_evidence(root, work, arguments, result, diameters),
+                source=source, raw_sources=raw_sources if len(rows)<=24 else [],
                 attempted=count, completed=len(rows), rows=rows[:24], omitted=len(rows[24:]),
                 probe_radius_A=None if diameters else arguments.get('probe_radius', 1.525),
                 n_samples=None if diameters else arguments.get('n_samples',5000))

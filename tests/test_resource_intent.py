@@ -76,3 +76,22 @@ def test_authorized_partition_node_pair_survives_queue_fallback():
     assert intent('批准在 debug 分区 node04 或 node05 提交作业')['resource_pins']['md']['nodelist']==['node04','node05']
     assert not intent('是否批准在 compute 分区 node25 提交？')['resource_pins']
     assert not intent('建议在 compute 分区 node25 提交')['resource_pins']
+
+
+def test_authorized_node_and_explicit_slurm_cpu_ram_tuple():
+    goal = '授权在 gpu 分区的 gpu2 节点提交一个纯 CPU 批作业，固定 2 核、4096 MiB、30 分钟，不申请 GPU。'
+    assert intent(goal)['resource_pins']['cdft'] == {'partition': ['gpu'], 'nodelist': ['gpu2']}
+    for text, cpus, mem in [(goal, 2, 4096), ('每个作业 1 核 2048 MiB', 1, 2048),
+                            ('单作业 4 核 + 8GiB', 4, 8192)]:
+        assert {(c['field'], c['kind'], c['value']) for c in intent(text)['resource_constraints']} == {
+            ('cpus', 'exact', cpus), ('memory_mb', 'exact', mem)}
+
+
+def test_resource_tuple_neither_guesses_nor_leaks_between_tools():
+    for text in ['建议每个作业 1 核 2 GiB', '不要固定2核、4096MiB', '每个作业 1 核 2 GiB？']:
+        assert not intent(text)['resource_constraints']
+    for text in ['固定2核、4096MiB文件', '固定2核 4GiB/核', '使用 2GB 文件']:
+        assert not any(c['field'] == 'memory_mb' for c in intent(text)['resource_constraints'])
+    result = intent('cDFT固定 2 核、4 GiB，MD每个作业 3 核 6144 MiB')['resource_constraints']
+    assert {(c['step_id'], c['value']) for c in result if c['field'] == 'memory_mb'} == {
+        ('cdft', 4096), ('md', 6144)}

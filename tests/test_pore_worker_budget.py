@@ -116,3 +116,35 @@ printf 'a.res 5.12345 2.34567 3.4\\n' > "${3%.cif}.res"
     assert set(report['rows'][0])=={'cif_name','di_A','df_A','dif_A'}
     with pytest.raises(ValueError,match='selection'):
         inspect_pore(tmp_path,work,args,dict(args,properties='all',work_dir=str(work),n_mofs=8))
+
+
+@pytest.mark.parametrize('diameters', [False, True])
+def test_zeo_dispatch_confirms_conditions_and_rejects_changed_script(prepared, tmp_path, monkeypatch, diameters):
+    from agents.pore_facts import _dispatch_evidence
+    from agents.slurm import render_sbatch_script
+
+    module, inputs, _ = prepared
+    work = tmp_path/'work'
+    def submit(**kwargs):
+        script = work/'submit.sh'
+        script.write_text(render_sbatch_script(**kwargs))
+        return dict(submitted=True, job_id='72', script=str(script))
+    monkeypatch.setattr('agents.slurm.submit_and_return', submit)
+    args = dict(probe_radius=1.4, n_samples=3000, properties='diameters' if diameters else 'all')
+    result = module.submit_pore_analysis(cif_dir=str(inputs), work_dir=str(work), **args)
+    (work/'job.done').write_text('72\n')
+    def inspect():
+        return _dispatch_evidence(tmp_path, work, args, result, diameters)['dispatch']
+    facts = inspect()
+    assert facts['high_accuracy'] and facts.get('channel_radius_A') == (None if diameters else 1.4)
+    if not diameters:
+        with pytest.raises(ValueError, match='conditions'):
+            _dispatch_evidence(tmp_path, work, dict(args, probe_radius=1.3), result, diameters)
+    (work/'job.done').write_text('73\n')
+    with pytest.raises(ValueError, match='marker'):
+        inspect()
+    (work/'job.done').write_text('72\n')
+    script = work/'submit.sh'
+    script.write_text(script.read_text().replace('-ha ', ''))
+    with pytest.raises(ValueError, match='changed'):
+        inspect()

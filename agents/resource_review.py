@@ -21,33 +21,58 @@ def _operator_workload_profile(session, node):
         site = get_runtime_section('resource_policy')
         if Path(site['scope_root']).resolve() != Path(session.config.project_root).resolve():
             return None
-        profile = site['workload_profiles'][node['tool']]
-        executable = node.get('executable_sha256')
-        if (not isinstance(executable, str) or not re.fullmatch('[a-f0-9]{64}', executable)
-                or executable != profile.get('executable_sha256')
-                or not isinstance(profile.get('basis'), str) or not profile['basis'].strip()):
-            return None
-        bounds = facts.get('native_bounds') or {}
-        bound_keys = ['max_grid_points', 'max_gases', 'max_sites_per_gas']
-        bound_keys.extend(key for key in ('max_framework_atoms', 'max_rotations') if key in profile)
-        for key in bound_keys:
-            value, maximum = bounds.get(key), profile.get(key)
-            if (not isinstance(value, int) or isinstance(value, bool) or value < 1
-                    or not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < value):
-                return None
-        per_worker = profile['per_worker_mb']; overhead = profile['overhead_mb']
-        if (not isinstance(per_worker, int) or isinstance(per_worker, bool) or per_worker < 1
-                or not isinstance(overhead, int) or isinstance(overhead, bool) or overhead < 0):
-            return None
-        from .workload_budget import _digest
-        return {'memory_evidence': {'source': 'operator', 'basis': profile['basis'],
-                    'per_worker_mb': per_worker, 'unit': 'per_worker',
-                    'workload_fingerprint': facts.get('input_fingerprint')},
-                'overhead_mb': overhead, 'profile': profile,
-                'profile_sha256': _digest(profile), 'executable_sha256': executable,
-                'estimate_kind': 'operator_conservative_estimate'}
+        profiles = site['workload_profiles'][node['tool']]
+        # Ordered operator profiles let a small mixture coexist with a
+        # larger single-gas grid. Never combine bounds from separate entries.
+        for profile in profiles if isinstance(profiles, list) else [profiles]:
+            if isinstance(profile, dict):
+                bound = _match_profile(node, facts, profile)
+                if bound is not None:
+                    return bound
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
+    return None
+
+
+def _match_profile(node, facts, profile):
+    from .workload_budget import _digest
+    executable = node.get('executable_sha256')
+    if (not isinstance(executable, str) or not re.fullmatch('[a-f0-9]{64}', executable)
+            or executable != profile.get('executable_sha256')
+            or not isinstance(profile.get('basis'), str) or not profile['basis'].strip()):
+        return None
+    bounds = facts.get('native_bounds') or {}
+    bound_keys = ['max_grid_points', 'max_gases', 'max_sites_per_gas']
+    bound_keys.extend(key for key in ('max_framework_atoms', 'max_rotations') if key in profile)
+    for key in bound_keys:
+        value, maximum = bounds.get(key), profile.get(key)
+        if (not isinstance(value, int) or isinstance(value, bool) or value < 1
+                or not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < value):
+            return None
+    per_worker = profile.get('per_worker_mb'); overhead = profile.get('overhead_mb')
+    if (not isinstance(per_worker, int) or isinstance(per_worker, bool) or per_worker < 1
+            or not isinstance(overhead, int) or isinstance(overhead, bool) or overhead < 0):
+        return None
+    return {'memory_evidence': {'source': 'operator', 'basis': profile['basis'],
+                'per_worker_mb': per_worker, 'unit': 'per_worker',
+                'workload_fingerprint': facts.get('input_fingerprint')},
+            'overhead_mb': overhead, 'profile': profile,
+            'profile_sha256': _digest(profile), 'executable_sha256': executable,
+            'estimate_kind': 'operator_conservative_estimate'}
+
+
+def _profile_blocker(node):
+    bounds = (node.get('workload_facts') or {}).get('native_bounds') or {}
+    required = {key: bounds[key] for key in ('max_grid_points', 'max_gases', 'max_sites_per_gas',
+                'max_framework_atoms', 'max_rotations') if type(bounds.get(key)) is int}
+    return dict(status='waiting_resources', retryable=False, retry_on_profile_change=True,
+                resource_allocations={}, readonly=True, not_resubmitted=True,
+                reason='No operator memory profile covers this cDFT executable and native input bounds. '
+                       'A compatible profile is needed before preflight can resume. No job was submitted.',
+                workload_budget=dict(status='needs_memory_evidence', candidates=[],
+                                     required_native_bounds=required, step_id=node['step_id'],
+                                     needs_estimate=['binary_bound_operator_memory_profile',
+                                                     'verified_native_input_bounds']))
 
 
 def _workload_allocation(session, request, node, snapshot, proposed):
@@ -190,6 +215,12 @@ def allocate_reviewed_resources(session, request, receipt):
             return receipt
         return {**receipt, 'status': 'waiting_resources', 'retryable': True,
                 'resource_allocations': {}, 'reason': 'A planning preview cannot authorize scientific dispatch; prepared native evidence is required.'}
+    if request.get('kind') == 'before_submission' and request.get('review_phase') == 'dispatch':
+        for node in request.get('nodes', []):
+            if (node.get('tool') == 'run_cdft' and node.get('arguments', {}).get('action') == 'submit'
+                    and (node.get('workload_facts') or {}).get('status') == 'ready'
+                    and _operator_workload_profile(session, node) is None):
+                return {**receipt, **_profile_blocker(node)}
     if receipt.get('status') == 'review_retry':
         return receipt
     if not receipt.get('resource_review_id'):
@@ -394,6 +425,12 @@ def run_resource_review(session, request):
             node['workload_facts'] = collect_gcmc_workload(node['arguments'], owned_root=session._evidence_root.parent)
         if request.get('kind') == 'before_submission' and node.get('tool') == 'run_cdft':
             bound = _operator_workload_profile(session, node)
+            if (bound is None and request.get('review_phase') == 'dispatch'
+                    and node.get('arguments', {}).get('action') == 'submit'
+                    and (node.get('workload_facts') or {}).get('status') == 'ready'):
+                return dict(_profile_blocker(node), reviewer='native_workload_policy',
+                            resource_review_id=uuid.uuid4().hex, reviewed_at=time.time(),
+                            evidence_calls=[], evidence_call_ids=[])
             node['workload_budget_evidence'] = ({
                 'estimate_kind': bound['estimate_kind'], 'per_worker_mb': bound['memory_evidence']['per_worker_mb'],
                 'overhead_mb': bound['overhead_mb'], 'basis': bound['memory_evidence']['basis'],

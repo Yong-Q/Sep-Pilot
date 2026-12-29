@@ -91,7 +91,7 @@ def resource_intent(goal, nodes):
                 partition = _PARTITION.search(clause)
                 if partition:
                     # The scheduler may rank nodes only within the named placement.
-                    hosts = re.match(r'\s*(' + _NODE + r'(?:\s*(?:或者|或|、|\bor\b)\s*' +
+                    hosts = re.match(r'\s*(?:的\s*)?(' + _NODE + r'(?:\s*(?:或者|或|、|\bor\b)\s*' +
                                      _NODE + r')*)', clause[partition.end():], re.I)
                     for step in targets:
                         pins.setdefault(step, {})['partition'] = [partition[1]]
@@ -101,7 +101,12 @@ def resource_intent(goal, nodes):
                 for key in list(numeric):
                     if key[0] in targets and key[1] in {'cpus','workers'}:
                         numeric.pop(key)
-            cpu = re.search(_CONTROL + r'\s*(\d+)\s*(?:个\s*)?(?:核|CPUs?|cores?|MPI\s*(?:进程|ranks?))(?![a-z])', clause, re.I)
+            # A job-scoped CPU/RAM tuple is a directive even without the
+            # word 'memory'. Do not interpret file or per-core sizes as RAM.
+            job_control = r'(?:' + _CONTROL + r'|每(?:个|项)?作业|单(?:个)?作业|每(?:个|项)?任务)'
+            cpu = re.search(job_control + r'\s*(\d+)\s*(?:个\s*)?(?:核|CPUs?|cores?|MPI\s*(?:进程|ranks?))(?![a-z])', clause, re.I)
+            if cpu and re.search(r'建议|尽量|倾向|可选|可以|\b(?:prefer|maybe)\b', clause, re.I):
+                cpu = None
             if cpu:
                 kind = 'max' if re.search(r'最多|至多|不超过|上限|at most|up to', clause, re.I) else 'exact'
                 for step in targets:
@@ -112,7 +117,13 @@ def resource_intent(goal, nodes):
                         'kind':kind,'value':int(cpu[1]),'basis':basis}
             memory = re.search(r'(?:(?:内存|RAM|memory)\s*(?:最多|至多|不超过|上限|为|:|：|=)?\s*|'
                                + _CONTROL + r'\s*)(\d+(?:\.\d+)?)\s*(GiB|GB|MiB|MB)', clause, re.I)
-            if memory and (re.search(r'内存|RAM|memory',clause,re.I)):
+            if not re.search(r'内存|RAM|memory', clause, re.I):
+                memory = None
+                if cpu:
+                    memory = re.match(
+                        r'(?:\s*[、+/]\s*|\s+)(\d+(?:\.\d+)?)\s*(GiB|GB|MiB|MB)'
+                        r'(?=\s*(?:$|[、。；]|[（(]|提交|运行|执行))', clause[cpu.end():], re.I)
+            if memory:
                 kind = 'max' if re.search(r'最多|至多|不超过|上限|at most|up to', clause, re.I) else 'exact'
                 scale = 1024 if memory[2].lower() in {'gib','gb'} else 1
                 value = float(memory[1])*scale

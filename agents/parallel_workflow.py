@@ -372,8 +372,12 @@ def resource_evaluator_fingerprint(main):
         policy = Path(__file__).resolve().parent.parent / 'env/node_policy.json'
     digest.update(b'selected_node_policy')
     digest.update(policy.read_bytes() if policy.is_file() else b'missing')
-    from bimem_agent.paths import get_runtime_section
-    profile = get_runtime_section('resource_policy').get('workload_profiles', {})
+    from bimem_agent.paths import get_runtime_section, load_runtime_config
+    # A blocked preflight has no installation lookup to refresh the cache.
+    # Observe a replaced site policy before deciding whether to wake it.
+    load_runtime_config.cache_clear()
+    policy_config = get_runtime_section('resource_policy')
+    profile = {key: policy_config.get(key) for key in ('scope_root', 'workload_profiles')}
     digest.update(json.dumps(profile, sort_keys=True).encode())
     return digest.hexdigest()
 
@@ -1273,7 +1277,14 @@ class WorkflowStore:
                            for dep in current.get('contract', {}).get('depends_on', []))):
                 return None
             attempts, old_fingerprint, receipt, history, recoveries = _resource_review_state(current)
-            if (attempts < 3 or receipt.get('status') != 'review_retry' or receipt.get('retryable') is False
+            profile_changed = (attempts > 0 and bool(old_fingerprint)
+                and receipt.get('status') == 'waiting_resources'
+                and receipt.get('retry_on_profile_change') is True
+                and (receipt.get('workload_budget') or {}).get('status') == 'needs_memory_evidence'
+                and current.get('contract', {}).get('tool') == 'run_cdft')
+            exhausted = (attempts >= 3 and receipt.get('status') == 'review_retry'
+                         and receipt.get('retryable') is not False)
+            if (not (profile_changed or exhausted)
                     or old_fingerprint == fingerprint or fingerprint in recoveries):
                 return None
             proof = {'fingerprint': fingerprint, 'previous_fingerprint': old_fingerprint,
@@ -4529,7 +4540,9 @@ class ParallelWorkflow:
                         'reason': 'Planning preview cannot authorize scientific dispatch; prepared workload requires a final resource review.'}
                 if receipt.get('status')!='ready':
                     retries = reviews
-                    retryable = receipt.get('status') == 'waiting_resources' or receipt.get('status') == 'review_retry' and retries < 3
+                    retryable = receipt.get('retryable') is not False and (
+                        receipt.get('status') == 'waiting_resources'
+                        or receipt.get('status') == 'review_retry' and retries < 3)
                     self.store.update(self.workflow_id,step_id,token,{'status':'needs_resources','resource_review':receipt,
                         'resource_review_attempts': retries, 'resource_retry_at': time.time() + min(300, 15 * retries) if retryable else None},release=True)
                     self._step(step_id,status='needs_resources',validation={'resource_review':receipt})
