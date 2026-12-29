@@ -55,7 +55,7 @@ def signature(tool, message):
         ("charge", ("framework_charges_required", "_atom_site_charge")),
         ("grid", ("cdft_grid_unsupported",)),
         ("resources", ("out_of_memory", "oom_kill")),
-        ("timeout", ("timeout cannot exceed", "time limit", "timeout_seconds")),
+        ("timeout", ("timeout cannot exceed", "time limit", "timeout_seconds must", "timed out")),
         ("path", ("no such file", "file not found", "sandbox_script_path")),
         ("schema", ("schema_validation", "parameter validation failed")),
     ):
@@ -255,15 +255,18 @@ def project_hints(session, state, cards):
             data = json.loads(f.read(98305))
         if data.get("account") != lib.account or len(data["rows"]) > _MAX_KEYS:
             return ""
+        active_tools = {tool for tool, _ in active}
         ranked = []
         for key, row in data["rows"].items():
             tool, kind, shape = key.split("|")
-            if (
-                (tool, shape) not in active
-                and tool not in tools
-                and (tool, kind) not in recent
-            ):
-                continue
+            # An active contract is more specific than a general skill card.
+            # Never mix online, batch and single-file failures when the shape
+            # is known. A matching live error can still recover a useful hint.
+            current_error = (tool, kind) in recent
+            exact_shape = (tool, shape) in active
+            if not current_error and not exact_shape:
+                if tool in active_tools or tool not in tools:
+                    continue
             if kind not in _HINTS or not session.registry.get(tool):
                 continue
             if not all(
@@ -272,9 +275,10 @@ def project_hints(session, state, cards):
             ):
                 continue
             rank = (
-                (tool, kind) in recent,
-                (tool, shape) in active,
+                current_error,
+                exact_shape,
                 row["corrected"] > 0,
+                row["recurrences"] > 0,
                 row["updated"],
             )
             ranked.append((rank, tool, kind, row))

@@ -159,3 +159,27 @@ def test_draft_failure_retrieved_without_dag_or_skill_card(scenario):
     )
     assert not fm.project_hints(session, {}, [])
     assert fm.signature(TOOL, "No such file or directory: /inputs/table.dat") == "mount"
+
+
+def test_active_input_shape_takes_precedence_over_generic_card(scenario):
+    session, state, _, lib = scenario
+    rows = {
+        f"{TOOL}|{kind}|{shape}": dict(failures=2, corrected=1, recurrences=0, updated=1)
+        for kind, shape in [("dependency", "online"), ("units", "table"), ("mount", "batch")]
+    }
+    fm._path(lib).write_text(json.dumps(dict(account=lib.account, rows=rows)))
+    node = state["nodes"]["x"]
+    node["contract"]["arguments"] = {"input_files": ["one.csv"]}
+    node.update(status="running")
+    cards = [dict(tools=[TOOL])]
+    text = fm.project_hints(session, state, cards)
+    assert "source headers" in text and text.count("observed") == 1
+    node.update(error="ModuleNotFoundError: SECRET")
+    text = fm.project_hints(session, state, cards)
+    assert text.index("imports") < text.index("source headers")
+    assert "SECRET" not in text and "mounts" not in text
+
+
+def test_timeout_argument_is_not_a_timeout_diagnosis():
+    assert fm.signature(TOOL, '{"timeout_seconds":45} file not found') == "path"
+    assert fm.signature(TOOL, "timed out waiting for process") == "timeout"
