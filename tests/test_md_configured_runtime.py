@@ -156,3 +156,47 @@ def test_configured_executables_receive_argv_without_shell_or_path_override(tmp_
     assert result['success'] is True
     assert Path(result['output_cif']).read_text() == 'synthetic final data'
     assert result['energy'] == -2
+
+
+@pytest.mark.parametrize('exit_code,preexisting', [(19, False), (19, True), (0, False), (0, True)])
+def test_md_publication_hides_live_writer_preserves_diagnostics_and_exit_status(tmp_path, exit_code, preexisting):
+    runner = Path(__file__).resolve().parents[1] / 'tools/md_runtime.py'
+    out = tmp_path / 'output'
+    out.mkdir()
+    result = out / 'md_result.json'
+    if preexisting:
+        result.write_text('original evidence')
+    cif = tmp_path / 'source.cif'
+    cif.write_text('synthetic')
+    interface = tmp_path / 'configured interface'
+    interface.write_text('#!' + sys.executable + '\n'
+                         'from pathlib import Path\n'
+                         f'assert Path("../md_result.json").exists() == {preexisting!r}\n'
+                         'print("interface diagnostic")\n'
+                         'Path("in.source").write_text("read_data data.source\\n")\n'
+                         'Path("data.source").write_text("fixture")\n'
+                         f'raise SystemExit({exit_code})\n')
+    interface.chmod(0o700)
+    launcher = tmp_path / 'configured mpi'
+    launcher.write_text('#!' + sys.executable + '\n'
+                        'from pathlib import Path\n'
+                        f'assert Path("md_result.json").exists() == {preexisting!r}\n'
+                        'Path("opt_data/source.lammps-data").write_text("test data")\n')
+    launcher.chmod(0o700)
+    args = dict(cif_path=str(cif), output_dir=str(out), executable='/bin/true', mpi_executable=str(launcher),
+                interface_executable=str(interface), n_procs=1, skip_convert=True)
+    proc = subprocess.run([sys.executable, str(runner), '--publish-result', '--parameters', json.dumps(args)],
+                          capture_output=True, text=True, timeout=10)
+    assert proc.returncode == (exit_code or int(preexisting)), proc.stderr
+    data = json.loads(proc.stdout)
+    assert data['success'] is (exit_code == 0)
+    assert 'interface diagnostic' in (out / 'interface.log').read_text()
+    if exit_code:
+        assert data['native_returncode'] == exit_code and 'exit status 19' in data['error']
+    if preexisting:
+        assert result.read_text() == 'original evidence'
+        assert 'publication failed' in proc.stderr
+        staged, = list(out.glob('.md-result-*'))
+        assert json.loads(staged.read_text()) == data
+    else:
+        assert json.loads(result.read_text()) == data and not list(out.glob('.md-result-*'))

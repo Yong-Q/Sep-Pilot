@@ -157,6 +157,8 @@ def secure_child(root,timeout,ready,mode='plot'):
     os.write(ready,b'1')
     os.closerange(3,1048576)
     import runpy
+    # Importing a generated tool must not create undeclared files in /output.
+    sys.dont_write_bytecode = True
     if mode=='plot':
         instrumentation=runpy.run_path('/code/native_plot_audit.py',run_name='__native_plot_audit__')
         with open('/inputs/figure_style.json', encoding='utf-8') as stream:

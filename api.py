@@ -1814,6 +1814,105 @@ async def _attach_workflow_reply_status(conv, turn_uid, text):
     return text
 
 
+async def _publish_turn_answer(conv, turn_uid, query, result):
+    username, conv_id = conv.username, conv.conv_id
+    result = await _gate_answer_delivery(conv, turn_uid, query, result)
+    if result is None or not _api_turn_is_current(conv, turn_uid):
+        return
+    result = await _attach_workflow_reply_status(conv, turn_uid, result)
+    if result is None or not _api_turn_is_current(conv, turn_uid):
+        return
+    delivery = getattr(conv.session,'context',{}).get('answer_delivery',{})
+    publication_id = delivery.get('publication_id') if delivery.get('turn_uid') == turn_uid else None
+    if publication_id and any(m.get('publication_id') == publication_id for m in conv.messages_history):
+        return
+    conv.current_answer = result
+    conv.session.last_text = result
+    # 用户消息已在 turn 开始时落盘（防中途崩溃/重启吞掉提问），
+    # 这里只补上 assistant 回复。本地对话历史完整落盘，不截断不设限；
+    # 压缩只对"发给 LLM 的上下文"做（session._trim_messages）。
+    conv.current_agent = conv.session.current_agent.name if conv.session.current_agent else "orchestrator"
+    conv.current_status = _execution_status(conv.session)
+    conv.messages_history.append({'role': 'assistant', 'content': result if result else '',
+                                  'agent': 'lead-orchestrator', 'timestamp': time.time(),
+                                  'status': conv.current_status, 'uid': turn_uid, 'publication_id':publication_id,
+                                  'answer_phase':delivery.get('phase','published'),
+                                  'delivery_owner': 'lead-orchestrator', 'negotiation_owner': 'lead-orchestrator'})
+    conv.execution_logs.append({'time': datetime.now().isoformat(), 'message': conv.current_status})
+
+    # Auto-title: first user message becomes the title
+    if conv.title == "新对话" and conv.messages_history:
+        first_user = next((m["content"] for m in conv.messages_history if m.get("role") == "user"), "")
+        if first_user:
+            conv.title = first_user[:30]
+
+    # Persist conversation to log
+    try:
+        (await _durable_io(_append_conversation_log, [
+            {"time": datetime.now().isoformat(), "username": username,
+             "conv_id": conv_id, "role": role, "content": content}
+            for role, content in [("user", query), ("assistant", result or "")]
+        ]))
+    except Exception:
+        pass
+
+    # Persist conversations to users.json so a server restart does not
+    # orphan JobWatch notifications (conv "gone" → dropped). Without this,
+    # a job that fails hours after a restart never wakes its agent.
+    try:
+        (await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id))
+    except Exception:
+        pass
+    else:
+        library = getattr(conv.session, "_recipe_library", None)
+        if library and conv.current_uid == turn_uid:
+            from agents.failure_memory import remember
+            await _durable_io(remember, conv.session, delivery)
+        if (library and publication_id and delivery.get("review_status") == "verified"
+                and any(Path(path).name == "script.py" for path, _ in delivery.get("sources", []))):
+            await _durable_io(library.remember, delivery)
+
+
+
+async def _resume_interrupted_review(conv):
+    """Run the ordinary read-only delivery gate once after a worker restart."""
+    from agents.answer_delivery import interrupted_review, review_needs_recovery
+    actor, uid = conv.session, conv.current_uid
+    record = actor.context.get('answer_delivery') or {}
+    if (conv.is_processing or not _api_turn_is_current(conv,uid)
+            or record.get('turn_uid') != uid or not review_needs_recovery(record)
+            or getattr(actor, '_delivery_recovery_checked', None) == record.get('draft_id')
+            or any(m.get('uid') == uid and m.get('role') == 'assistant' for m in conv.messages_history)):
+        return False
+    lock = _get_conv_lock(conv.username, conv.conv_id)
+    if not await _acquire_conversation_lease(lock, timeout=0):
+        return False
+    reserved = False
+    try:
+        if conv.session is not actor or conv.is_processing or not _api_turn_is_current(conv,uid):
+            return False
+        actor._delivery_recovery_checked = record.get('draft_id')
+        try:
+            draft = await asyncio.to_thread(interrupted_review, actor, conv.username, conv.conv_id, uid)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return False
+        if (not draft or conv.session is not actor or conv.is_processing
+                or not _api_turn_is_current(conv,uid) or actor.context.get('answer_delivery') is not record):
+            return False
+        conv.is_processing = reserved = True
+        actor._answer_completion_candidate = True
+        actor._api_turn_id = uid
+        await _publish_turn_answer(conv, uid, *draft)
+        return True
+    finally:
+        try:
+            if reserved:
+                actor._answer_completion_candidate = False
+                await _finish_api_turn(conv,uid,conv.username)
+        finally:
+            lock.release()
+
+
 async def run_agent_background(username: str, query: str, conv_id: str, lifecycle_event=None, *, client_turn_id=None):
     user = session_manager.get_user(username)
     conv = user.get_conversation(conv_id)
@@ -1962,58 +2061,7 @@ async def run_agent_background(username: str, query: str, conv_id: str, lifecycl
 
         if not _api_turn_is_current(conv, turn_uid):
             return
-        result = await _gate_answer_delivery(conv, turn_uid, query, result)
-        if result is None or not _api_turn_is_current(conv, turn_uid):
-            return
-        result = await _attach_workflow_reply_status(conv, turn_uid, result)
-        if result is None or not _api_turn_is_current(conv, turn_uid):
-            return
-        delivery = getattr(conv.session,'context',{}).get('answer_delivery',{})
-        publication_id = delivery.get('publication_id') if delivery.get('turn_uid') == turn_uid else None
-        if publication_id and any(m.get('publication_id') == publication_id for m in conv.messages_history):
-            return
-        conv.current_answer = result
-        conv.session.last_text = result
-        # 用户消息已在 turn 开始时落盘（防中途崩溃/重启吞掉提问），
-        # 这里只补上 assistant 回复。本地对话历史完整落盘，不截断不设限；
-        # 压缩只对"发给 LLM 的上下文"做（session._trim_messages）。
-        conv.current_agent = conv.session.current_agent.name if conv.session.current_agent else "orchestrator"
-        conv.current_status = _execution_status(conv.session)
-        conv.messages_history.append({'role': 'assistant', 'content': result if result else '',
-                                      'agent': 'lead-orchestrator', 'timestamp': time.time(),
-                                      'status': conv.current_status, 'uid': turn_uid, 'publication_id':publication_id,
-                                      'answer_phase':delivery.get('phase','published'),
-                                      'delivery_owner': 'lead-orchestrator', 'negotiation_owner': 'lead-orchestrator'})
-        conv.execution_logs.append({'time': datetime.now().isoformat(), 'message': conv.current_status})
-
-        # Auto-title: first user message becomes the title
-        if conv.title == "新对话" and conv.messages_history:
-            first_user = next((m["content"] for m in conv.messages_history if m.get("role") == "user"), "")
-            if first_user:
-                conv.title = first_user[:30]
-
-        # Persist conversation to log
-        try:
-            (await _durable_io(_append_conversation_log, [
-                {"time": datetime.now().isoformat(), "username": username,
-                 "conv_id": conv_id, "role": role, "content": content}
-                for role, content in [("user", query), ("assistant", result or "")]
-            ]))
-        except Exception:
-            pass
-
-        # Persist conversations to users.json so a server restart does not
-        # orphan JobWatch notifications (conv "gone" → dropped). Without this,
-        # a job that fails hours after a restart never wakes its agent.
-        try:
-            (await _durable_io(session_manager.persist_conversations, username, conv_id=conv.conv_id))
-        except Exception:
-            pass
-        else:
-            library = getattr(conv.session, "_recipe_library", None)
-            if (library and publication_id and delivery.get("review_status") == "verified"
-                    and any(Path(path).name == "script.py" for path, _ in delivery.get("sources", []))):
-                await _durable_io(library.remember, delivery)
+        await _publish_turn_answer(conv, turn_uid, query, result)
 
     except Exception as e:
         if conv.current_uid == turn_uid:
@@ -3280,7 +3328,7 @@ async def _supervise_lifecycle_event(conv, event):
         return
     action = ('ask_user' if event.get('payload', {}).get('requires_user') else
               'advance_dependencies' if event['kind'] in {'job_completed', 'result_verified'} else
-              'wait_existing' if event['kind'] in {'tool_uncertain', 'stalled', 'user_paused', 'waiting_jobs'} else 'diagnose_and_fix')
+              'wait_existing' if event['kind'] in {'tool_uncertain', 'stalled', 'user_paused', 'waiting_jobs', 'job_progress_warning'} else 'diagnose_and_fix')
     provisional = {'next_action': action, 'reason': '控制层只允许诊断/等终态/推进依赖；详细只读审核异步进行，不阻塞主chat推进',
                    'evidence_refs': [event['event_id']]}
     (await _durable_io(store.provisional, event['event_id'], provisional))
@@ -3547,6 +3595,10 @@ async def _reserve_and_schedule_lifecycle_main(conv, event, store):
 async def _dispatch_conversation_lifecycle(username, conv, store):
     (await _durable_io(store.recover_claims))
     (await _durable_io(store.heartbeat))
+    from agents.answer_delivery import review_needs_recovery
+    if review_needs_recovery(getattr(conv.session, 'context', {}).get('answer_delivery')):
+        if await _resume_interrupted_review(conv):
+            return
     from agents import workflow_idle
     cached_runtime = _workflow_runtimes.get((username, conv.conv_id))
     idle_source = None
@@ -3800,7 +3852,7 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
         if payload.get('runtime_id') and event['kind'] == 'workflow_started':
             (await _durable_io(store.receipt, event['event_id'], 'main_chat', 'delivered', {'status': 'runtime scheduled; main remains owner'}))
             continue
-        if payload.get('main_already_handling') or event['kind'] in {'user_paused', 'tool_uncertain', 'stalled', 'waiting_jobs', 'plan_patch_applied'}:
+        if payload.get('main_already_handling') or event['kind'] in {'user_paused', 'tool_uncertain', 'stalled', 'waiting_jobs', 'job_progress_warning', 'plan_patch_applied'}:
             (await _durable_io(store.receipt, event['event_id'], 'main_chat', 'delivered', {'status': 'notification_only', 'not_resubmitted': True}))
             continue
         old_goal = payload.get('origin_goal_version', payload.get('goal_contract', {}).get('version'))
@@ -3885,10 +3937,14 @@ async def _drain_job_notifications():
                 _ensure_session(conv)
                 rec = (await asyncio.to_thread(_watch.get, str(n.get('job_id')))) or {}
                 kind=n.get('kind') or ('job_failed' if rec.get('failed') else 'job_completed')
+                if kind == 'job_progress_warning' and (rec.get('terminal') or not rec.get('progress_warning')):
+                    await asyncio.to_thread(_watch.ack_notification,str(n['job_id']),n.get('notification_id',''))
+                    continue
                 conv.session._lifecycle_store.emit(kind, {
                     'job': rec, 'notification': n, 'workflow_id': conv.session._current_line_id,
                     'goal_contract': conv.session.goal_contract.to_dict(),
-                    'instruction':'PENDING is nonterminal: delegate resource review, preserve leases and original job, never label completion or auto-resubmit.' if kind=='job_pending_warning' else '',
+                    'instruction':'PENDING is nonterminal: delegate resource review, preserve leases and original job, never label completion or auto-resubmit.' if kind=='job_pending_warning' else
+                        'Read-only progress review. Inspect current scheduler and node health, preserve the attempt, never cancel or resubmit. Batch CPU excludes separate MPI steps.' if kind=='job_progress_warning' else '',
                 }, event_id=f"job:{n.get('job_id')}:{n.get('notification_id') or n.get('state')}")
                 # Ack only after the durable two-receiver mailbox has accepted it.
                 (await asyncio.to_thread(_watch.ack_notification, str(n.get("job_id", "")),n.get('notification_id','')))

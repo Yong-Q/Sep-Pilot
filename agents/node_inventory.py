@@ -103,6 +103,15 @@ def _attach_node_facts(nodes, output):
         if node is None:
             continue
         node['gpus'] = gpu_facts(fields)
+        # scontrol can already report a drain while sinfo still says mixed.
+        # Do not forward free-form admin reasons or unrelated job IDs.
+        flags = set(fields.get('State', '').upper().split('+'))
+        unavailable = flags.intersection({'DOWN', 'DRAIN', 'DRAINING', 'DRAINED',
+                                          'FAIL', 'FAILING', 'NO_RESPOND', 'NOT_RESPONDING'})
+        if unavailable:
+            node['unavailable_flags'] = sorted(unavailable)
+            if 'Kill task failed' in row:
+                node['health_issue'] = 'task_cleanup_failed'
         # FreeMem is OS telemetry. Slurm may report N/A (e.g. on a down
         # host), but placement depends on RealMemory and AllocMem only.
         try:
@@ -179,7 +188,7 @@ def candidates(snapshot, cpus=1, min_glibc=None, memory_mb=None, for_queue=False
     preferred = policy.get('preferred_nodes', [])
     result = []
     for name, node in snapshot['nodes'].items():
-        if name in policy['excluded_nodes'] or node['cpus']['total' if for_queue else 'idle'] < cpus: continue
+        if node.get('unavailable_flags') or name in policy['excluded_nodes'] or node['cpus']['total' if for_queue else 'idle'] < cpus: continue
         gpu = node.get('gpus', {})
         if gpus and (not gpu.get('verified') or gpu.get('total' if for_queue else 'available', 0) < gpus): continue
         allowed = set(policy['allowed_states']) | ({'alloc'} if for_queue else set())

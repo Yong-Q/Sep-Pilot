@@ -223,3 +223,31 @@ def test_local_sandbox_uses_operator_setting_without_slurm(tmp_path, monkeypatch
     enabled = run(root, source, SCRIPT, DECL, name='enabled')
     assert enabled['ok'] and enabled['sandbox']['os_isolated']
     assert not enabled['sandbox']['network']
+
+
+def test_generated_python_tool_can_be_imported_without_undeclared_caches(tmp_path):
+    root, source = owned(tmp_path)
+    script="""from pathlib import Path
+import importlib.util
+p=Path('/output/derived.py')
+p.write_text('def scale(x): return x*2')
+s=importlib.util.spec_from_file_location('derived',p)
+m=importlib.util.module_from_spec(s)
+s.loader.exec_module(m)
+Path('/output/value.txt').write_text(str(m.scale(7)))
+"""
+    result=run(root,source,script,[{'name':'derived.py','format':'file'},{'name':'value.txt','format':'txt'}])
+    assert result['ok'],result.get('error')
+    assert (root/'attempt/artifacts/value.txt').read_text()=='14'
+
+
+def test_handled_input_suffix_error_is_returned_for_self_correction(tmp_path):
+ root,source=owned(tmp_path)
+ script="""try:
+    open('/inputs/T1.dat').read()
+except FileNotFoundError as exc:
+    open('/output/trace.txt', 'w').write(f'[unreadable: {exc}]')
+"""
+ result=run(root,source,script,[{'name':'trace.txt','format':'txt'}])
+ assert not result['ok'] and result['error_kind']=='data_output_contract'
+ assert '/inputs/T1.csv' in result['error'] and not (root/'attempt/artifacts').exists()

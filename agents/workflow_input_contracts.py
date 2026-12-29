@@ -158,3 +158,78 @@ def membrane_input_issue(tool, arguments, nodes, ancestors, conversation_root):
     if len(producers) != 1:
         return "A membrane receipt requires one declared design ancestor."
     return artifact_issue(tool, "input_path", arguments, producers[0], path)
+
+
+def bind_cdft_analysis_files(contract, states, arguments):
+    """Bind only managed files proven by one verified immediate cDFT producer."""
+    from .recovery import result_object
+    if contract.get('tool') != 'run_analysis_sandbox':
+        return []
+    proofs = []
+    for field in ('input_files','input_tables'):
+        for index, source in enumerate(arguments.get(field) or []):
+            if not isinstance(source, dict) or not isinstance(source.get('path'), str):
+                continue
+            path = Path(source['path'])
+            if not path.is_absolute() or '..' in path.parts or path.is_symlink():
+                continue
+            candidates = []
+            for key in contract.get('depends_on', []):
+                node = states.get(key) or {}
+                producer = node.get('contract') or {}
+                args = producer.get('arguments') or {}
+                if (node.get('status') != 'succeeded' or not node.get('node_verification')
+                        or producer.get('tool') != 'run_cdft' or args.get('action') != 'submit'
+                        or not args.get('job_work_dir') or not node.get('jobs_confirmed_terminal')):
+                    continue
+                base = Path(args['job_work_dir'])
+                receipt = result_object(node.get('result', {}))
+                dossier = node.get('validation_dossier') or {}
+                native = (dossier.get('method_facts') or {}).get('cdft_native') or {}
+                if (dossier.get('verdict')!='pass' or not receipt.get('work_dir')
+                        or receipt['work_dir'] != native.get('work_dir')
+                        or dossier.get('attempt_id') != node.get('attempt_id') or not node.get('attempt_id')
+                        or [str(receipt.get('job_id'))]!=list(map(str,node.get('job_ids',[])))):
+                    continue
+                actual = Path(receipt['work_dir'])
+                if actual == base or not actual.is_relative_to(base) or actual.resolve()!=actual:
+                    continue
+                # A validated repair can supersede an explicit CSV outside the
+                # work root. Only the exact approved source and repaired target
+                # for this same attempt can follow it (never a basename match).
+                if path.is_relative_to(base):
+                    relative = path.relative_to(base)
+                else:
+                    repair = node.get('output_contract_repair') or {}
+                    repaired = [{'kind': 'file', 'path': str(actual / 'results.csv')}]
+                    if (repair.get('kind') != 'validation_dossier_contract_repair'
+                            or not repair.get('evidence_call_id')
+                            or repair.get('science_arguments_unchanged') is not True
+                            or repair.get('no_resubmission') is not True
+                            or repair.get('job_ids') != node.get('job_ids')
+                            or args.get('output') != str(path)
+                            or repair.get('before') != [{'kind': 'file', 'path': str(path)}]
+                            or repair.get('after') != repaired
+                            or producer.get('expected_outputs') != repaired):
+                        continue
+                    relative = Path('results.csv')
+                target = actual/relative
+                if relative == Path('results.csv'):
+                    checksum = native.get('collected_csv_sha256')
+                elif (len(relative.parts)==3 and relative.parts[0]=='input_dir'
+                      and relative.name in {'output.dat','input.dat','hr.dat','solver.log','execution.json'}):
+                    material = (native.get('materials') or {}).get(relative.parts[1]) or {}
+                    checksum = (material.get('artifacts',{}).get(str(target)) or {}).get('sha256')
+                else:
+                    continue
+                if (not checksum or source.get('expected_sha256',checksum)!=checksum
+                        or target.resolve()!=target or not target.is_file()):
+                    continue
+                candidates.append(dict(parameter=f'{field}.{index}.path',source_step=key,
+                    receipt_field='work_dir',approved_root=str(base),resolved_path=str(target),sha256=checksum))
+            if len(candidates)==1 and not path.exists():
+                proof=candidates[0]
+                source['path']=proof['resolved_path']
+                source['expected_sha256']=proof['sha256']
+                proofs.append(proof)
+    return proofs

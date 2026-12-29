@@ -181,7 +181,8 @@ def submit_cdft_batch(
     """
     cfg = _load_cdft_config()
     executable    = executable    or cfg['executable']
-    timeout = cfg['timeout'] if timeout is None else timeout
+    default_timeout = timeout is None
+    timeout = cfg['timeout'] if default_timeout else timeout
     if not dry_run and (not isinstance(memory_mb,int) or isinstance(memory_mb,bool) or memory_mb<64):
         raise ValueError('finite memory_mb >=64 MiB is required before real cDFT submission; implicit whole-node RAM is forbidden')
     num_processes = num_processes or cfg['num_processes']
@@ -193,6 +194,8 @@ def submit_cdft_batch(
     if not match or int(match[3])>=60 or int(match[4])>=60:
         raise ValueError('walltime must use [D-]HH:MM:SS')
     wall_seconds=int(match[1] or 0)*86400+int(match[2])*3600+int(match[3])*60+int(match[4])
+    if default_timeout and wall_seconds>0:
+        timeout=min(timeout, max(1,wall_seconds-min(60,wall_seconds//10)))
     if timeout>wall_seconds:raise ValueError('per-case timeout cannot exceed allocated walltime')
     if wait_job_ids is None:wait_job_ids=[]
     if not isinstance(wait_job_ids,list) or len(wait_job_ids)>64:
@@ -205,7 +208,11 @@ def submit_cdft_batch(
     from cdft_scratch import normalized_policy, file_fact
     # Only the operator's private installation configuration or a trusted host
     # caller supplies this policy; it is deliberately absent from model schema.
-    policy=normalized_policy(cfg.get('scratch_policy') if scratch_policy is None else scratch_policy)
+    if scratch_policy is None:
+        scratch_policy = cfg.get('scratch_policy')
+    if scratch_policy is None and os.environ.get('BIMEM_CDFT_SCRATCH_POLICY'):
+        scratch_policy = json.loads(os.environ['BIMEM_CDFT_SCRATCH_POLICY'])
+    policy=normalized_policy(scratch_policy)
 
     # DM_cdft needs glibc 2.28. Restrict the batch to high-glibc compute nodes
     # unless the caller explicitly passes a nodelist ('' disables the filter).
@@ -258,8 +265,8 @@ def submit_cdft_batch(
         '--collect-script',collector,'--gases',json.dumps(gases),'--timeout',str(timeout)]
     def command(action,extra=()):
         # Only Slurm's numeric job/CPU variables expand; every configured string is shell-quoted.
-        args=[sys.executable,runner,action,*common,*extra]
-        return shlex.join(args)+' --job-id "${SLURM_JOB_ID:?}" --workers "$NUM_PROCESSES"'
+        args=[runner,action,*common,*extra]
+        return '"$CDFT_RUNNER_PYTHON" -I -B -S '+shlex.join(args)+' --job-id "${SLURM_JOB_ID:?}" --workers "$NUM_PROCESSES"'
     shared=command('shared')
     execution_command=shared+'\nexit $?'
     if policy:
@@ -268,6 +275,14 @@ def submit_cdft_batch(
             '--expected-inputs',json.dumps(expected_inputs,sort_keys=True),
             '--expected-executable-sha256',file_fact(executable,256*1024*1024)['sha256']]
         execution_command=command('dispatch',extra)+'\nstatus=$?\nif [ "$status" -ne 78 ]; then exit "$status"; fi\n'+shared+'\nexit $?'
+    # Both the dispatcher and collector are stdlib-only. Avoid per-case
+    # network imports of site packages. The solver and its libraries stay
+    # exactly as configured. Fall back on systems with an older Python.
+    execution_command = (
+        'CDFT_RUNNER_PYTHON=' + shlex.quote(sys.executable) + '\n'
+        'if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -I -B -S -c '
+        + shlex.quote('import sys, ctypes; sys.exit(sys.version_info < (3, 9))')
+        + '; then CDFT_RUNNER_PYTHON=/usr/bin/python3; fi\n' + execution_command)
     script_content = _PBS_TEMPLATE.format(
         job_name=job_name,partition=partition,walltime=walltime,
         nodelist_line=f"#SBATCH -w {nodelist}\n" if nodelist else "",

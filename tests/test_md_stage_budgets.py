@@ -132,3 +132,13 @@ def test_existing_prepared_input_is_never_overwritten(tmp_path,monkeypatch):
         warmup_steps=0,equilibration_steps=0,production_steps=20)
     assert result['success'] is False
     assert (tmp_path/'out/interface/md_in.input').read_text()=='preserve existing'
+
+
+@pytest.mark.parametrize(('steps', 'interval'), [(1, 1), (40, 4), (157, 16), (700000, 1000)])
+def test_npt_thermo_cadence_keeps_short_trajectory_without_changing_budget(tmp_path, monkeypatch, steps, interval):
+    result, captured = run_fake(tmp_path, monkeypatch, warmup_steps=0, equilibration_steps=0,
+                                production_steps=steps, timestep=0.5)
+    script = next(x for x in captured if isinstance(x, str))
+    assert f'thermo {interval}\nprint "SEPPILOT_STAGE production begin"\nrun {steps}\n' in script
+    assert 'NPT production (0.5 fs,' in script
+    assert result['actual_steps']['production'] == steps

@@ -60,6 +60,7 @@ def test_planner_actual_provider_request_receives_current_registered_contract(tm
  assert contract['tool']==session.registry.get('run_analysis_sandbox').to_claude_schema()
  assert 'json_pointer' in contract['input_bindings_schema']['additionalProperties']['properties']
  assert 'not an execution grant' in contract['scope']
+ assert 'network_access=false' in contract['table_guidance']
  session._call_api(ANALYST);assert '[CURRENT SANDBOX DATA CONTRACT]' not in seen[-1]
  session.goal_contract=GoalContract.from_user_message('查看现有数据');session._call_api(ORCHESTRATOR)
  assert '[CURRENT SANDBOX DATA CONTRACT]' not in seen[-1]
@@ -81,3 +82,69 @@ def test_dependent_conversion_requires_explicit_data_binding(tmp_path):
  changes=[{'operation':'upsert','step_id':x['step_id'],'node':x}for x in (producer,consumer)]
  result=compile_dataflow_bindings(changes,_build_default_registry(),tmp_path,root)
  assert result[1]['node']['input_bindings']['value']['json_pointer']=='/mean'
+
+
+@pytest.mark.parametrize("script", [
+    "open('/inputs/old.csv').read()",
+    "src='/inputs/old.csv'\nwith open(src, newline='') as f: rows=list(f)",
+    "from pathlib import Path\nsrc=Path('/inputs')/'old.csv'\nrows=src.read_text()",
+    "from pathlib import Path\nwith Path('/inputs/old.csv').open('r') as f: pass",
+    "table=pd.read_csv('/inputs/old.csv')",
+])
+def test_missing_input_alias_reports_mounted_path(script):
+    from agents.sandbox_planning_contract import sandbox_input_path_issues
+    problems = sandbox_input_path_issues(script, [dict(input_id='actual',format='csv',path='/host/old.csv')])
+    assert len(problems) == 1 and '/inputs/actual.csv' in problems[0] and '/host' not in problems[0]
+
+
+@pytest.mark.parametrize("script", [
+    "open('/inputs/actual.csv').read()",
+    "open('/inputs/audit.json').read()",
+    "open('/inputs/guidance0.md').read()",
+    "open('/inputs/input1.log').read()",
+    "name='/inputs/old.csv'\nname='/inputs/actual.csv'\nopen(name)",
+    "if exists: open('/inputs/optional.csv')",
+    "try:\n open('/inputs/optional.csv')\nexcept FileNotFoundError: pass",
+    "def probe():\n return open('/inputs/optional.csv')",
+    "text='open(/inputs/old.csv)'",
+    "open('/output/new.csv','w')",
+    "data = open('/inputs/optional.csv') if use_optional else 'none'",
+])
+def test_input_path_lint_leaves_runtime_metadata_and_optional_reads(script):
+    from agents.sandbox_planning_contract import sandbox_input_path_issues
+    assert not sandbox_input_path_issues(script, [dict(input_id='actual',format='csv',path='/host/x.csv'),
+                                                  dict(path='/host/output.dat',format='text')])
+
+
+def test_local_table_planning_hints_only_for_relevant_lead_tasks():
+    from agents.sandbox_planning_contract import current_sandbox_contract
+    registry = _build_default_registry()
+    goal = GoalContract.from_user_message('比较两组测量并交付CSV结果')
+    before = goal.to_dict()
+    hint = current_sandbox_contract(registry, goal, 'lead-orchestrator')
+    assert 'network_access=false' in hint and 'fresh absolute output_dir' in hint
+    assert 'preserve input_files' in hint and 'Do not resubmit' in hint
+    assert 'CURRENT SANDBOX DATA CONTRACT' not in hint
+    assert goal.to_dict() == before
+    assert not current_sandbox_contract(registry, goal, 'analyst')
+    assert not current_sandbox_contract(registry, GoalContract.from_user_message('查看现有数据'), 'lead-orchestrator')
+
+
+def test_planned_pore_headers_are_shared_with_writer_before_job_launch(tmp_path):
+ from tools.zeopp import PORE_COLUMNS, _COLLECT_CSV_PY
+ assert ','.join(PORE_COLUMNS) in _COLLECT_CSV_PY
+ root=tmp_path/'runs/u/c'
+ source=str(root/'pores.csv')
+ upstream=dict(step_id='pore',agent='analyst',tool='run_pore_analysis',depends_on=[],
+               arguments=dict(cif_dir=str(root),output_csv=source),expected_outputs=[source])
+ data=dict(step_id='data',agent='analyst',tool='run_analysis_sandbox',depends_on=['pore'],
+           arguments=dict(script="open('/inputs/pore.csv').read()",input_files=[
+               dict(path=source,input_id='pore',format='csv',units={'df':'angstrom'})],
+               output_dir=str(root/'out'),declared_outputs=[dict(name='data.txt',format='txt')]),
+           expected_outputs=[str(root/'out/artifacts/data.txt')])
+ changes=[dict(operation='upsert',step_id='data',node=data)]
+ with pytest.raises(WorkflowContractError,match='unknown producer') as exc:
+  compile_dataflow_bindings(changes,_build_default_registry(),tmp_path,root,[upstream])
+ assert 'df_A' in exc.value.details['columns'] and not Path(source).exists()
+ data['arguments']['input_files'][0]['units']={'df_A':'angstrom'}
+ compile_dataflow_bindings(changes,_build_default_registry(),tmp_path,root,[upstream])

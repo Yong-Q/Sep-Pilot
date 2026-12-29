@@ -620,12 +620,26 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
         if tool is None:
             continue
         arguments = node.setdefault("arguments", {})
+        if (node.get('tool')=='write_file' and str(arguments.get('path','')).lower().endswith('.csv')
+                and any(nodes[k].get('tool')=='compare_paired_metrics' for k in node.get('depends_on',[]))
+                and not node.get('input_bindings')):
+            raise WorkflowContractError('Comparison CSV cannot be prefilled before execution', {
+                'step_id':step_id, 'executed':False, 'contract_code':'unbound_metric_export',
+                'next_action':'Compute the requested fields in an offline analysis sandbox reading the verified paired input. '
+                              'Do not write literal results from the planning turn.'})
         if (node.get('tool')=='convert_physical_units' and 'value' in arguments
                 and any((nodes.get(dep) or {}).get('tool')=='run_analysis_sandbox' for dep in ancestors[step_id])
                 and 'value' not in (node.get('input_bindings') or {})):
             raise WorkflowContractError('conversion depending on sandbox data has an unbound literal value',{
                 'step_id':step_id,'parameter':'value','contract_code':'sandbox_literal_conversion','executed':False,
                 'next_action':'If converting a derived result, bind value to its required typed JSON property using input_bindings. If the user explicitly supplied an independent literal, preserve it and do not make that conversion depend on unrelated sandbox output.'})
+        if node.get('tool') == 'compare_paired_metrics':
+            units = [arguments.get(k) for k in ('prediction_unit', 'reference_unit')]
+            if all(isinstance(u, str) for u in units) and units[0].strip() != units[1].strip():
+                raise WorkflowContractError('Paired measurements require the same physical unit', {
+                    'step_id':step_id, 'executed':False, 'contract_code':'paired_units',
+                    'next_action':'Check source headers and normalize values upstream before comparing. '
+                                  'Do not relabel incompatible values.'})
         if node.get('tool') in {'run_analysis_sandbox', 'plot_result_code'}:
             if arguments.get('guidance_files'):
                 from .result_guidance import sandbox_guidance
@@ -645,10 +659,38 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                     raise WorkflowContractError('sandbox input must be owned by this conversation', {
                         'step_id': step_id, 'contract_code': 'sandbox_input_scope',
                         'next_action': 'Bind an owned upstream file. Use a native producer to stage external data first.'})
+                # Check deterministic producer schemas even before the job starts.
+                if isinstance(source.get('units'), dict) and source['units']:
+                    for dep in node.get('depends_on', []):
+                        upstream = nodes.get(dep, {})
+                        if (upstream.get('tool') != 'run_pore_analysis'
+                                or upstream.get('arguments', {}).get('output_csv') != str(path)):
+                            continue
+                        from tools.zeopp import PORE_COLUMNS
+                        if not set(source['units']).issubset(PORE_COLUMNS):
+                            raise WorkflowContractError('CSV units reference unknown producer columns', {
+                                'step_id': step_id, 'executed': False, 'contract_code': 'sandbox_csv_units',
+                                'columns': list(PORE_COLUMNS),
+                                'next_action': 'Use exact producer headers. PLD is df_A, LCD is di_A, and gravimetric area is gsa_m2_g.'})
+                if (isinstance(source.get('units'), dict) and source['units'] and path.suffix.lower() == '.csv' and path.is_file()
+                        and path.stat().st_size <= 8 * 1024 * 1024):
+                    from .ml_dataset import read_owned
+                    import csv, io
+                    try:
+                        data, _ = read_owned(root, path)
+                        header = next(csv.reader(io.StringIO(data.decode('utf-8-sig'))), [])
+                    except (OSError, ValueError, csv.Error):
+                        continue  # Executor repeats ownership and content checks.
+                    if not set(source['units']).issubset(header):
+                        raise WorkflowContractError('CSV units reference unknown columns', {
+                            'step_id': step_id, 'executed': False, 'contract_code': 'sandbox_csv_units',
+                            'columns': [v[:100] for v in header[:128]],
+                            'next_action': 'Bind units only to actual header names. Do not infer undeclared units.'})
         if node.get('tool')=='run_analysis_sandbox':
             from .output_contract import normalize_output,output_path
-            from .sandbox_planning_contract import obvious_sandbox_path_issues
+            from .sandbox_planning_contract import obvious_sandbox_path_issues, sandbox_input_path_issues
             path_issues=obvious_sandbox_path_issues(arguments.get('script'))
+            path_issues.extend(sandbox_input_path_issues(arguments.get('script'), arguments.get('input_files')))
             if path_issues:
                 raise WorkflowContractError('sandbox script references a path unavailable in the isolated environment',{
                     'step_id':step_id,'contract_code':'sandbox_script_path','executed':False,
@@ -847,7 +889,7 @@ def compile_workflow_changes(changes, registry, project_root, conversation_root,
                 if (len(outputs) != 1 or outputs[0]['kind'] != 'file'
                         or any(char in outputs[0]['path'] for char in '*?[')
                         or node['arguments'].get('output') not in (None, outputs[0]['path'])):
-                    raise WorkflowContractError('cDFT pipeline expansion requires one consistent final output file', {'step_id': change['step_id']})
+                    raise WorkflowContractError('cDFT pipeline expansion requires one consistent final output file. Omit expected_outputs for the managed results.csv or declare one file matching output. Do not declare directories, globs or individual material outputs here.' , {'step_id': change['step_id']})
                 node['arguments']['output'] = outputs[0]['path']
         change["node"] = complete_compute_contract(
             node, change["step_id"], project_root, conversation_root)

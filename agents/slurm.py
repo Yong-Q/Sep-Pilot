@@ -495,7 +495,7 @@ def batch_fetch_states(job_ids: Optional[List[str]] = None, ttl: float = BATCH_S
         if not (time.time() - _batch_state_ts < ttl) or not _batch_state_cache:
             try:
                 proc = subprocess.run(
-                    ["squeue", "--noheader", "--format=%i|%t|%R|%S", "-u",
+                    ["squeue", "--noheader", "--format=%i|%t|%R|%S|%M|%l|%N", "-u",
                      os.environ.get("USER", "")],
                     capture_output=True, text=True, timeout=15,
                 )
@@ -505,7 +505,10 @@ def batch_fetch_states(job_ids: Optional[List[str]] = None, ttl: float = BATCH_S
                         parts = line.strip().split('|') if '|' in line else line.split()
                         if len(parts) >= 2:
                             raw[parts[0]] = {'short':parts[1], 'pending_reason':parts[2] if len(parts)>2 else '',
-                                            'estimated_start':parts[3] if len(parts)>3 else ''}
+                                            'estimated_start':parts[3] if len(parts)>3 else '',
+                                            'elapsed':parts[4] if len(parts)>4 else '',
+                                            'time_limit':parts[5] if len(parts)>5 else '',
+                                            'node':parts[6] if len(parts)>6 else ''}
                 _batch_state_cache = raw
                 _batch_state_ts = time.time()
             except Exception:
@@ -515,7 +518,9 @@ def batch_fetch_states(job_ids: Optional[List[str]] = None, ttl: float = BATCH_S
         wanted = {str(j) for j in job_ids}
         states = {k: v for k, v in states.items() if k in wanted}
     return {jid: {**normalize_slurm_state(value['short']), 'pending_reason':value.get('pending_reason',''),
-                  'estimated_start':value.get('estimated_start','')} if isinstance(value,dict) else translate_squeue_state(value)
+                  'estimated_start':value.get('estimated_start',''),
+                  'elapsed':value.get('elapsed',''), 'node':value.get('node',''),
+                  'time_limit':value.get('time_limit','')} if isinstance(value,dict) else translate_squeue_state(value)
             for jid, value in states.items()}
 
 
@@ -853,13 +858,25 @@ def _raspa_progress(work_dir: str) -> Optional[Dict[str, Any]]:
             return None
         newest = max(files, key=lambda p: p.stat().st_mtime)
         st = newest.stat()
-        text = newest.read_text(errors="ignore")
+        # Never wait for a remote writer lease or reread a full production
+        # history just to display liveness. Counters refer to the sampled tail.
+        from .workload_budget import _owned_fd
+        import stat
+        fd = _owned_fd(wd, newest, probe=True)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            offset = max(0, st.st_size - 262144)
+            text = os.pread(fd, 262144, offset).decode(errors="ignore")
+        finally:
+            os.close(fd)
         lines = text.count("\n") + 1
         blocks = sum(1 for ln in text.splitlines()
                      if "Average loading absolute" in ln)
         age_sec = max(0.0, time.time() - st.st_mtime)
         return {
-            "data_file": str(newest),
+            "data_file": str(newest), "sample_offset": offset, "sample_only": bool(offset),
             "data_age_sec": int(age_sec),
             "data_lines": lines,
             "block_averages": blocks,
@@ -869,7 +886,7 @@ def _raspa_progress(work_dir: str) -> Optional[Dict[str, Any]]:
             # a frozen job stays parked at the initial energy header
             # (~<2000 lines, 0 completed PrintEvery blocks). >30 min without
             # growing past header scale while RUNNING => freeze indicator.
-            "stalled": bool(age_sec > 1800 and lines < 2000),
+            "stalled": bool(not offset and age_sec > 1800 and lines < 2000),
         }
     except Exception:
         return None
@@ -912,41 +929,21 @@ def diagnose_job(job_id: str, work_dir: str = "", host: str = "") -> Dict[str, A
     st = check_job_status(job_id, host=host, work_dir=work_dir)
     report = dict(st)
 
-    # Try to pull stdout + stderr tails
-    try:
-        cfg = get_config()
-        runtime_path = cfg.project_root / "config" / "runtime.json"
-        remote_cfg = {}
-        if runtime_path.exists():
-            with open(runtime_path) as f:
-                remote_cfg = json.load(f).get("remote_slurm", {})
-        host = host or remote_cfg.get("host", "gpu2")
-
-        if work_dir:
-            out = subprocess.run(
-                ["ssh", host, f"tail -c 2000 {work_dir}/logs/*_{job_id}.out 2>/dev/null"],
-                capture_output=True, text=True, timeout=15,
-            ).stdout.strip()
-            err = subprocess.run(
-                ["ssh", host, f"tail -c 2000 {work_dir}/logs/*_{job_id}.err 2>/dev/null"],
-                capture_output=True, text=True, timeout=15,
-            ).stdout.strip()
-            if out:
-                report["stdout_tail"] = out[-2000:]
-            if err:
-                report["stderr_tail"] = err[-2000:]
-            # Also look for RASPA run.log in each pressure subdir
-            try:
-                runlog = subprocess.run(
-                    ["ssh", host, f"tail -c 2500 {work_dir}/P_*/run.log 2>/dev/null | head -c 2500"],
-                    capture_output=True, text=True, timeout=15,
-                ).stdout.strip()
-                if runlog:
-                    report["run_log_tail"] = runlog[-2500:]
-            except Exception:
-                pass
-    except Exception:
-        pass
+    # A local job must never route diagnostics to an unrelated SSH host.
+    if work_dir and host in ('', 'local'):
+        from .job_progress import receipt_logs
+        report.update(receipt_logs(work_dir, job_id))
+    elif work_dir and host and re.fullmatch(r'[0-9]+', str(job_id)):
+        directory = shlex.quote(str(Path(work_dir) / 'logs'))
+        try:
+            for suffix, field in [('err', 'stderr_tail'), ('out', 'stdout_tail')]:
+                reply = subprocess.run(['ssh', '--', host,
+                    f'tail -q -c 2000 -- {directory}/*_{job_id}.{suffix} 2>/dev/null | tail -c 2000'],
+                    capture_output=True, text=True, timeout=15)
+                if reply.stdout.strip():
+                    report[field] = reply.stdout.strip()
+        except (OSError,subprocess.SubprocessError):
+            pass
 
     # ── RASPA-aware diagnosis: match known software error signatures ──
     try:
@@ -1233,17 +1230,15 @@ def _raspa_composition(forcefield, molecule_name, molecule_def):
 
 def stage_raspa_local_files(work_dir, forcefield, mol_name, mol_def, cif_path='', *, composition=None):
     """Stage one immutable, source-bound job-local model, never global edits."""
-    import shutil
-    from .raspa_assets import stage_raspa_assets
+    from .raspa_assets import _read, _publish, stage_raspa_assets
+    from .raspa_cif_normalization import normalize_raspa_cif_bytes
     composition = composition or _raspa_composition(forcefield, mol_name, mol_def)
     staged = stage_raspa_assets(work_dir, composition)
     if cif_path and os.path.isfile(cif_path):
-        destination = Path(work_dir) / os.path.basename(cif_path)
-        if destination.exists() or destination.is_symlink():
-            if destination.is_symlink() or destination.read_bytes() != Path(cif_path).read_bytes():
-                raise ValueError('existing local CIF differs; choose a fresh job directory')
-        else:
-            shutil.copy2(cif_path, destination)
+        source = Path(cif_path).absolute()
+        destination = Path(work_dir).absolute() / source.name
+        raw, _ = _read(source)
+        _publish(destination.parent, source.name, normalize_raspa_cif_bytes(raw))
         staged.append(str(destination))
     return staged
 
@@ -1266,10 +1261,20 @@ def stage_raspa_local_shell(work_var='WORK_DIR', ff_var='FORCEFIELD', gas_var='G
         seen[key] = digest
         lines.append('    ' + shlex.quote(key) + ') RASPA_COMPOSITION_SHA=' + shlex.quote(digest) + ' ;;')
     lines.extend(['    *) echo "Unapproved RASPA local composition" >&2; exit 2 ;;', '  esac'])
-    script = str(Path(__file__).with_name('raspa_assets.py'))
-    lines.append('  ' + shlex.quote(sys.executable) + ' ' + shlex.quote(script)
+    # This verifier is stdlib-only. A network-mounted Conda environment can
+    # stall every worker on site-packages startup. Prefer an isolated local
+    # interpreter for verification only; never change the solver environment.
+    script = str(Path(__file__).resolve().with_name('raspa_assets.py'))
+    lines.extend([
+        '  RASPA_VERIFY_PYTHON=' + shlex.quote(sys.executable),
+        '  if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -I -B -S -c '
+        + shlex.quote('import sys; sys.exit(sys.version_info < (3, 9))') + '; then',
+        '    RASPA_VERIFY_PYTHON=/usr/bin/python3',
+        '  fi',
+        '  "$RASPA_VERIFY_PYTHON" -I -B -S ' + shlex.quote(script)
         + f' verify --directory "${{{work_var}}}" --manifest-sha "$RASPA_COMPOSITION_SHA"'
-        + ' || { echo "Local RASPA composition verification failed" >&2; exit 2; }')
+        + ' || { echo "Local RASPA composition verification failed" >&2; exit 2; }',
+    ])
     return '\n'.join(lines)
 
 
@@ -1311,6 +1316,27 @@ def _gas_preset(gas: str) -> Dict[str, Any]:
         return dict(_GAS_PRESETS_UPPER[g])
     # Unknown gas → assume same-name def in TraPPE + GenericMOFs
     return {"molecule_name": g, "molecule_definition": "TraPPE", "forcefield": "GenericMOFs", "use_charges": True}
+
+
+def permits_uncharged_framework(gas, forcefield='', molecule_def='', *, composition=None):
+    """No charge-column prerequisite only for a verified uncharged guest model.
+
+    Net neutrality alone is insufficient. Require the native preset to opt
+    out of framework charges and every selected guest site to be uncharged.
+    """
+    from .raspa_assets import _rows
+    preset = _gas_preset(gas)
+    if preset['use_charges'] is not False:
+        return False
+    try:
+        if composition is None:
+            composition = _raspa_composition(forcefield or preset['forcefield'],
+                preset['molecule_name'], molecule_def or preset['molecule_definition'])
+        sites = composition.manifest['guest_atom_types']
+        pseudo = _rows(composition.files['pseudo_atoms.def'])[2]
+        return bool(sites) and all(float(pseudo[name]['tokens'][6]) == 0.0 for name in sites)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return False
 
 
 def is_supported_gas(gas: str) -> bool:
@@ -1957,6 +1983,9 @@ def submit_gcmc_isotherm(
     # is never touched.
     try:
         composition = _raspa_composition(ff, mol_name, mol_def)
+        if (charge_method != "None" and not _cif_has_charges(script_cif)
+                and not permits_uncharged_framework(gas, composition=composition)):
+            raise ValueError("Selected guest model requires framework charges")
         for _p in pressures_pa:
             _pdir = os.path.join(work_dir, 'P_' + f'{_p:.2e}')
             stage_raspa_local_files(_pdir, ff, mol_name, mol_def, script_cif, composition=composition)
@@ -1970,7 +1999,7 @@ def submit_gcmc_isotherm(
         "#!/bin/bash",
         f"set -euo pipefail",
         f"RASPA_DIR={raspa_dir}",
-        f"export LD_LIBRARY_PATH=$RASPA_DIR/lib:$LD_LIBRARY_PATH",
+        'export LD_LIBRARY_PATH="$RASPA_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
         "run_sim() {",
         "  if command -v stdbuf >/dev/null 2>&1; then",
         '    stdbuf -oL -eL "$RASPA_DIR/bin/simulate" "$@"',
@@ -2234,6 +2263,9 @@ def submit_gcmc_batch(
                 "work_dir": work_dir,
             }
     p_pa = float(pressure) * 1e5  # bar → Pa
+    import hashlib
+    from .raspa_assets import _read as read_cif
+    from .raspa_cif_normalization import normalize_raspa_cif_bytes
     from .gcmc_geometry import derive_gcmc_geometry
     geometry_proofs = {}
     for cif in cifs:
@@ -2281,11 +2313,15 @@ def submit_gcmc_batch(
             out_dir = os.path.join(work_dir, gas, f'{temperature}K', cif_name)
             stage_raspa_local_files(out_dir, ff, mol_name, mol_def, cif, composition=composition)
             staged_cif = str(Path(out_dir) / Path(cif).name)
+            if (charge_method != "None" and not _cif_has_charges(staged_cif)
+                    and not permits_uncharged_framework(gas, composition=composition)):
+                raise ValueError("Selected guest model requires framework charges")
             staged_geometry = derive_gcmc_geometry(staged_cif, 12.0, geometry_proofs[cif_name]['unit_cells_string'])
-            again = derive_gcmc_geometry(cif, 12.0, unit_cells)
-            if (not staged_geometry.get('ok') or not again.get('ok')
-                    or staged_geometry.get('cif_sha256') != geometry_proofs[cif_name]['cif_sha256']
-                    or again.get('cif_sha256') != geometry_proofs[cif_name]['cif_sha256']):
+            original, original_fact = read_cif(Path(cif).absolute())
+            expected_sha = hashlib.sha256(normalize_raspa_cif_bytes(original)).hexdigest()
+            if (not staged_geometry.get('ok')
+                    or staged_geometry.get('cif_sha256') != expected_sha
+                    or original_fact['sha256'] != geometry_proofs[cif_name]['cif_sha256']):
                 raise ValueError('actual batch CIF changed during source-bound staging')
             geometry_proofs[cif_name].setdefault('staged_sources', {})[gas] = staged_geometry['source']
             staged_note.append(cif_name)
@@ -2297,15 +2333,15 @@ def submit_gcmc_batch(
     for cif, cif_name, gas, mol_name, mol_def, ff, use_charges in jobs:
         out_dir = os.path.join(work_dir, gas, f"{temperature}K", cif_name)
         run_body.append("launch run_one " + " ".join(shlex.quote(str(value)) for value in (
-            cif_name, gas, out_dir, cif, mol_name, mol_def, ff, use_charges,
+            cif_name, gas, out_dir, cif, mol_name, mol_def, ff, "yes" if use_charges else "no",
             temperature, f"{p_pa:.6e}", n_cycles, geometry_proofs[cif_name]["unit_cells_string"],
-            geometry_proofs[cif_name]["cif_sha256"])))
+            geometry_proofs[cif_name]["staged_sources"][gas]["sha256"])))
 
     command = "\n".join([
         "#!/bin/bash",
         "set -euo pipefail",
         f"RASPA_DIR={raspa_dir}",
-        "export LD_LIBRARY_PATH=$RASPA_DIR/lib:$LD_LIBRARY_PATH",
+        'export LD_LIBRARY_PATH="$RASPA_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
         "run_sim() {",
         "  if command -v stdbuf >/dev/null 2>&1; then",
         '    stdbuf -oL -eL "$RASPA_DIR/bin/simulate" "$@"',
@@ -2352,6 +2388,18 @@ def submit_gcmc_batch(
         "    echo \"ERROR: RASPA failed for $CIF_NAME + $GAS_LABEL\" | tee -a \"$W/run.log\"",
         "    return 1",
         "  }",
+        # Some RASPA2 parsing failures exit(0), without any loading data.
+        '  local data=( "$W"/Output/System_0/*.data )',
+        # RASPA2 normally writes both markers at EOF. Read that small
+        # region once on shared storage, with a single-pass fallback for
+        # longer footers. The native collector still verifies all bytes.
+        "  local markers='/Simulation finished/{done=1} /Average loading absolute/{loading=1} END{exit !(done && loading)}'",
+        '  if (( ${#data[@]} != 1 )) || [[ ! -s "${data[0]}" ]] ||',
+        '     ! (export LC_ALL=C; tail -c 131072 "${data[0]}" | awk "$markers" || awk "$markers" "${data[0]}"); then',
+        '    echo "ERROR: RASPA missing or incomplete output for $CIF_NAME + $GAS_LABEL" >&2',
+        '    tail -n 10 "$W/run.log" >&2',
+        "    return 1",
+        "  fi",
         "}",
         "MAX_PARALLEL=${SLURM_CPUS_PER_TASK:-1}",
         "[[ $MAX_PARALLEL =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid allocated CPU count'; exit 64; }",
@@ -2394,8 +2442,6 @@ def submit_gcmc_batch(
     if result.get("submitted"):
         result.update(planned_workers=workers, work_items=len(jobs), threads_per_worker=1, geometry_proofs=geometry_proofs)
         result["status"] = "SUBMITTED"
-    if result.get("monitor_registered") is False:
-        return result
         result["work_dir"] = work_dir
         result["pairs"] = [{"cif": c, "gas": g} for _, c, g, *_ in jobs]
         result["note"] = (

@@ -303,7 +303,10 @@ def run_md_optimize(**kwargs: Any) -> Any:
     raise ValueError(f"Unsupported md-optimize mode: {mode}")
 
 
-def run_literature_rag(query: str, n_results: int = 5, query_type: str = "auto") -> Dict[str, Any]:
+def run_literature_rag(query: str, n_results: int = 5, query_type: str = "auto",
+                       *, allow_model: bool = True) -> Dict[str, Any]:
+    if not allow_model:
+        return {"ok": False, "results": [], "status": "legacy_model_disabled"}
     if not AGENT_ENV_PYTHON.exists():
         raise FileNotFoundError(f"Agent environment python not found: {AGENT_ENV_PYTHON}")
 

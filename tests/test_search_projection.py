@@ -56,3 +56,23 @@ def test_over_budget_fails_before_request_without_mutating_user_text():
  with pytest.raises(ValueError,match='未发送模型请求'):
   ensure_request_budget(request,limit=20)
  assert request==original and ensure_request_budget(request,limit=100000)>0
+
+
+def test_long_session_compacts_older_receipts_but_preserves_latest_read(tmp_path):
+    root = tmp_path/'runs'/'u'/'c'/'evidence'
+    root.mkdir(parents=True)
+    args = {'path':'dataset.csv', 'limit':90}
+    result = {'content':'x'*8400}
+    saved = dict(tool='read_file', params=args, failed=False, call_id='a', result=json.dumps(result))
+    (root/'a.json').write_text(json.dumps(saved))
+    witness = [dict(saved, result_sha256=hashlib.sha256(saved['result'].encode()).hexdigest())]
+    pair = [{'role':'assistant','content':[dict(type='tool_use',id='id',name='read_file',input=args)]},
+            {'role':'user','content':[dict(type='tool_result',tool_use_id='id',content=json.dumps(
+                dict(result,evidence_ref=dict(call_id='a'))))]}]
+    messages = [dict(role='user',content='important'*17000),*pair,*copy.deepcopy(pair)]
+    original = copy.deepcopy(messages)
+    view,stats = project_control_history(messages,evidence_root=root,owner=dict(username='u',conv_id='c'),
+                                         trusted_calls=witness)
+    assert stats['projected_receipts']==1 and messages==original
+    assert view[0]==messages[0] and view[-2:]==messages[-2:]
+    assert json.loads(view[2]['content'][0]['content'])['model_view_truncated']

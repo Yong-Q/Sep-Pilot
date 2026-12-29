@@ -271,7 +271,9 @@ def submit_pore_analysis(
         "export ZEO PROBE NSAMP OUT WORK",
         batch_line or run_block,
         "",
-        f"CSV='{csv_path}' python3 - << 'PYEOF'",
+        'ZEO_PYTHON=python3',
+        'if [[ -x /usr/bin/python3 ]]; then ZEO_PYTHON=/usr/bin/python3; fi',
+        'CSV=' + shlex.quote(csv_path) + """ "$ZEO_PYTHON" -I -B -S - << 'PYEOF'""",
         collect_py,
         "PYEOF",
         "",
@@ -310,6 +312,7 @@ def submit_pore_analysis(
 
 
 # 自包含的 CSV 收集脚本（解析 .res/.sa/.volpo）
+PORE_COLUMNS = tuple('cif_name,di_A,df_A,dif_A,density_g_cm3,vsa_m2_cm3,gsa_m2_g,pore_vol_cm3_g,void_fraction'.split(','))
 _COLLECT_CSV_PY = r'''
 import os, sys, glob
 
@@ -344,7 +347,8 @@ def parse_volpo(path):
 
 def f(v):
     try:
-        return f"{float(v):.4f}"
+        float(v)  # preserve all digits supplied by Zeo++ for downstream differences
+        return v
     except Exception:
         return ""
 
@@ -356,12 +360,12 @@ for res in sorted(glob.glob(os.path.join(OUT, "*", "*.res"))):
     vf, pv = parse_volpo(os.path.join(OUT, stem, stem + ".volpo"))
     rows.append(",".join([stem, f(di), f(df), f(dif), f(dens), f(vsa), f(gsa), f(pv), f(vf)]))
 
-header = "cif_name,di_A,df_A,dif_A,density_g_cm3,vsa_m2_cm3,gsa_m2_g,pore_vol_cm3_g,void_fraction"
+header = "__PORE_HEADER__"
 os.makedirs(os.path.dirname(CSV), exist_ok=True)
 with open(CSV, "w") as fh:
     fh.write(header + "\n" + "\n".join(rows) + "\n" if rows else header + "\n")
 print(f"Wrote {len(rows)} rows -> {CSV}")
-'''
+'''.replace('__PORE_HEADER__', ','.join(PORE_COLUMNS))
 
 
 # ── 解析辅助（供外部/测试直接读取已算好的输出）──────────────────────────

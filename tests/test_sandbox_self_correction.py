@@ -250,3 +250,64 @@ def test_provider_failure_is_terminal_known_sandbox_failure_not_uncertain(factor
     assert state['result']['error_kind'] == 'sandbox_model_correction_unavailable'
     assert 'provider-error-private-marker' not in str(state['result'])
     assert not artifact.exists()
+
+
+@pytest.mark.parametrize('network,published,expected', [(False,False,2),(True,False,1),(False,True,1)])
+def test_offline_output_membership_repair_only_before_publication(network,published,expected):
+    receipt = failure()
+    receipt.update(exit_code=0, error_kind='data_output_contract',
+        error='Data output rejected: data output membership differs from approved declarations: missing=table.csv')
+    receipt['sandbox']['network']=network
+    if published:receipt['publication']={'path':'sealed'}
+    def fix(data):
+        assert 'missing=table.csv' in data['stderr']
+        return {'script':'fixed'}
+    result=module.run_self_correction('original',execute_attempt=lambda i,s:
+        receipt if i==0 else {'ok':True,'inputs':[]}, request_correction=fix,
+        control_valid=lambda:True, read_stderr=lambda x:'',verify_inputs=lambda x:True)
+    assert len(result['attempts'])==expected
+    assert result['ok']==(expected==2)
+
+
+def test_csv_correction_uses_header_units_and_no_row_data():
+    from agents.plot_sandbox import _audit
+
+    table = {"path": "/owned/private/observations.csv", "method_column": "method",
+             "units": {"CH4_loading_mol_kg": "mol/kg"}}
+    raw = b"material,method,loading_unit,CH4_loading_mol_kg\nprivate-material,private-method,mol/kg,0.9876543\n"
+    audited = _audit(raw, table, 1)
+    audited.update(format="csv", input_id="T1", preview={"text": "private-preview"})
+    calls = []
+
+    def execute(index, script):
+        receipt = failure() if index == 0 else {"ok": True}
+        receipt["inputs"] = [audited]
+        return receipt
+
+    def correct(request):
+        calls.append(request)
+        item, = request["sandbox_inputs"]
+        assert item["columns"] == ["material", "method", "loading_unit", "CH4_loading_mol_kg"]
+        assert item["caller_declared_units"] == {"CH4_loading_mol_kg": "mol/kg"}
+        assert item["columns_are_untrusted_data"]
+        assert "loading_unit is text" in item["csv_guidance"] and "gsa_m2_g" not in item["csv_guidance"]
+        assert not any(value in str(request) for value in (
+            "private-material", "private-method", "private-preview", "/owned/", "0.9876543"))
+        return {"script": "print(2)"}
+
+    result = module.run_self_correction("print(1)", execute_attempt=execute, request_correction=correct,
+        control_valid=lambda: True, read_stderr=lambda _: "KeyError", verify_inputs=lambda _: True)
+    assert result["ok"] and len(calls) == 1
+
+
+@pytest.mark.parametrize("headers", [["x\nprivate-data"], ["k"*97], ["a","a"]])
+def test_csv_correction_omits_invalid_headers(headers):
+    data = module._correction_input({"format":"csv","columns":headers,"preview":{"text":"private-data"}})
+    assert "columns" not in data and "private-data" not in str(data)
+
+def test_zeo_columns_guidance_does_not_leak_into_other_inputs():
+    source = {"format": "csv", "columns": ["cif_name", "df_A", "gsa_m2_g", "vsa_m2_cm3"]}
+    info = module._correction_input(source)
+    assert "gsa_m2_g (m²/g)" in info["csv_guidance"] and "PLD" in info["csv_guidance"]
+    assert "loading_unit" not in info["csv_guidance"]
+    assert "csv_guidance" not in module._correction_input({"format": "json"})

@@ -196,7 +196,7 @@ def prepare_job(*,work_dir,input_dat_dir,executable,policy,job_id,workers,memory
     work=Path(work_dir);inputs=Path(input_dat_dir);exe=Path(executable);root=Path(policy['root'])
     for path in (work,inputs,root):fd=_directory(path);os.close(fd)
     # A fallback must never overwrite a previous calculation either.
-    if any(path.exists() or path.is_symlink() for path in (work/'results.csv', work/'input_dir', work/('.scratch_claim_'+job_id+'.json'))):
+    if any(path.exists() or path.is_symlink() for path in (work/'results.csv', work/'batch_execution.json', work/'input_dir', work/('.scratch_claim_'+job_id+'.json'))):
         raise FileExistsError('native result destination already exists; preserve the previous attempt')
     entries=list(inputs.iterdir())
     if len(entries)>1024:raise ValueError('input inventory exceeds bound')
@@ -490,7 +490,7 @@ def run_shared_batch(*,work_dir,input_dat_dir,executable,job_id,workers,timeout,
                 except Exception as error:errors.append(futures[future]+': '+str(error))
         temporary=work/('.results_'+uuid.uuid4().hex+'.csv')
         with (work/'collection.stdout.log').open('xb') as out,(work/'collection.stderr.log').open('xb') as err:
-            collection=subprocess.run([sys.executable,str(collect_script),'--work_dir',str(work),'--gases',*gases,
+            collection=subprocess.run([sys.executable,'-I','-B','-S',str(collect_script),'--work_dir',str(work),'--gases',*gases,
                 '--output',str(temporary)],stdout=out,stderr=err,timeout=120)
         if collection.returncode:errors.append('native collector exited '+str(collection.returncode))
         if temporary.exists():
@@ -553,11 +553,16 @@ def run_prepared(plan,*,gases,collect_script,timeout):
         if background.is_alive():raise RuntimeError('background sync did not stop; preserving scratch')
         collect_log=scratch/'collection.stdout.log';collect_err=scratch/'collection.stderr.log'
         with collect_log.open('xb') as out,collect_err.open('xb') as err:
-            result=subprocess.run([sys.executable,str(scratch/'collect.py'),'--work_dir',str(scratch),'--gases',*gases,'--output',str(scratch/'results.csv')],stdout=out,stderr=err,timeout=120)
+            result=subprocess.run([sys.executable,'-I','-B','-S',str(scratch/'collect.py'),'--work_dir',str(scratch),'--gases',*gases,'--output',str(scratch/'results.csv')],stdout=out,stderr=err,timeout=120)
         if result.returncode:errors.append('native collector exited '+str(result.returncode))
         for name in ('results.csv','collection.stdout.log','collection.stderr.log'):
             source=scratch/name
-            if source.exists():_copy_regular(source,work/name,16*MB)
+            if source.exists():
+                copied = _copy_regular(source,work/name,16*MB)
+                if name == 'results.csv' and not copied['size']:
+                    errors.append('collector produced empty CSV')
+            elif name == 'results.csv':
+                errors.append('collector produced no CSV')
         for name,item in outcomes.items():
             if item.get('manifest') and tree_manifest(work/'input_dir'/Path(name).stem,plan['policy']['capacity_mb']*MB)!=item['manifest']:
                 errors.append(name+': shared publication changed; preserving local evidence')
@@ -567,6 +572,15 @@ def run_prepared(plan,*,gases,collect_script,timeout):
         report={'schema_version':1,'mode':'local','job_id':plan['job_id'],'scratch':str(scratch),'work_dir':str(work),
             'exit_code':0 if success else 1,'cancelled':cancelled.is_set(),'outcomes':outcomes,'errors':errors,'warnings':warnings,'cleanup_done':False,
             'scientific_convergence':None,'input_manifest':plan['inputs'],'filesystem':plan['filesystem']}
+        # Consumers verify each execution.json byte-equivalent record against
+        # the batch receipt. Keep transfer manifests in the separate audit.
+        batch = dict(schema_version=1, mode='local', job_id=plan['job_id'],
+                     exit_code=report['exit_code'], errors=errors,
+                     outcomes={key:{k:v for k,v in value.items() if k!='manifest'}
+                               for key,value in outcomes.items()},
+                     expected_materials=[Path(name).stem for name in sorted(plan['inputs'])],
+                     scientific_convergence=None, partial_results_retained=not success)
+        immutable_bytes(work/'batch_execution.json', _json_bytes(batch))
         immutable_bytes(work/('scratch_publication_'+plan['job_id']+'.json'),_json_bytes(report))
         if success and not cancelled.is_set():
             immutable_bytes(scratch/'.publication_verified',plan['token'].encode())

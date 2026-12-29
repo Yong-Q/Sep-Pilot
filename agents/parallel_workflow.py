@@ -512,6 +512,8 @@ def dependency_runtime_arguments(node, states, project_root):
             path, proof = next(iter(candidates.items()))
             arguments[target] = path
             bindings.append(proof)
+    from .workflow_input_contracts import bind_cdft_analysis_files
+    bindings.extend(bind_cdft_analysis_files(contract, states, arguments))
     return arguments, bindings
 
 
@@ -525,8 +527,8 @@ def _dependency_binding_updates(states, project_root):
             continue
         contract=node.get('contract',{});arguments=contract.get('arguments',{})
         if not any(key in node for key in fields) and not (
-                contract.get('depends_on') and any(isinstance(arguments.get(key),str)and arguments[key]
-                    for key in _RUNTIME_INPUT_RESULTS)):
+                contract.get('depends_on') and (contract.get('tool') == 'run_analysis_sandbox'
+                or any(isinstance(arguments.get(key),str)and arguments[key] for key in _RUNTIME_INPUT_RESULTS))):
             continue
         resolved,bindings=dependency_runtime_arguments(node,states,project_root)
         fingerprint=hashlib.sha256(json.dumps(bindings,sort_keys=True).encode()).hexdigest()if bindings else None

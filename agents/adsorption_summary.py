@@ -17,6 +17,48 @@ import uuid
 from .workload_budget import _owned_fd
 
 
+_RAW_ERROR = 'native_plus_minus_unspecified'
+_CI95 = '95% CI half-width (RASPA 2.0.48, 5 blocks)'
+_ERROR_SCOPE = ('Use *_raw_error_mol_kg and *_error_kind. Legacy *_std_mol_kg aliases '
+                'the native +/- value. Do not interpret it as a standard deviation or 1 sigma. '
+                'Unspecified values retain their original scale. For matched CI half-widths, '
+                'label independent quadrature as an approximation on the same scale.')
+
+
+def _loading_error_kind(text, loading, error):
+    """Attest the reviewed RASPA 2.0.48 estimator against the actual blocks.
+
+    src/statistics.c (absolute loading) uses ERROR_CONFIDENCE_INTERVAL_95
+    from src/statistics.h, with NR_BLOCKS=5 and a factor of 2.776. Other
+    builds and incomplete or inconsistent block evidence stay unclassified.
+    """
+    import statistics
+    if not re.search(r'^RASPA 2\.0\.48[ \t]*$', text[:1024], re.M):
+        return _RAW_ERROR
+    marker = 'Average loading absolute [mol/kg framework]'
+    index = text.find(marker)
+    if index < 0 or loading <= 0 or error <= 0:
+        return _RAW_ERROR
+    before = text[max(0, index - 4096):index]
+    section = before.rpartition('Number of molecules:')[2]
+    if section == before:
+        return _RAW_ERROR
+    blocks = re.findall(r'Block\[\s*(\d+)\]\s+([0-9]+\.[0-9]+)\s+\[-\]', section)
+    if [i for i, _ in blocks] != ['0', '1', '2', '3', '4']:
+        return _RAW_ERROR
+    values = [float(v) for _, v in blocks]
+    if not all(math.isfinite(v) for v in values):
+        return _RAW_ERROR
+    mean = statistics.mean(values)
+    if mean <= 0:
+        return _RAW_ERROR
+    # The file prints counts to 5 decimals; convert the half-width from
+    # molecule counts using the same positive scale as the reported mean.
+    scale = loading / mean
+    estimate = scale * 2.776 * statistics.stdev(values) / math.sqrt(5)
+    return _CI95 if math.isclose(estimate, error, abs_tol=scale * 2e-5 + 1e-10) else _RAW_ERROR
+
+
 def _identity(s):
     return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
 
@@ -183,10 +225,11 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
                 if any(s in lower for s in ['simulation failed','fatal error','convergence error']):raise ValueError('native result records failure')
                 matches=re.findall(r'Average loading absolute\s+\[mol/kg framework\]\s+(\S+)\s+\+/-\s+(\S+)',text,re.I)
                 if len(matches)!=1:raise ValueError('exactly one absolute mol/kg loading required')
-                loading,sd=map(float,matches[0])
-                if not all(math.isfinite(x)and x>=0 for x in [loading,sd]):raise ValueError('nonfinite/negative native loading or uncertainty')
-                meta.update(data_path=str(native_data),data_sha256=facts[str(native_data)]['sha256'])
-                values[key]=(loading,sd);native[key]=meta;materials.add(material)
+                loading,raw_error=map(float,matches[0])
+                if not all(math.isfinite(x)and x>=0 for x in [loading,raw_error]):raise ValueError('nonfinite/negative native loading or uncertainty')
+                meta.update(error_kind=_loading_error_kind(text,loading,raw_error),
+                    data_path=str(native_data),data_sha256=facts[str(native_data)]['sha256'])
+                values[key]=(loading,raw_error);native[key]=meta;materials.add(material)
         if count==0:raise ValueError('missing native gas cases')
     if any((m,g)not in values for m in materials for g in gases):raise ValueError('missing gas/material result')
     if len(gases)>=2:
@@ -231,6 +274,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
         for gas in gases:
             pair=values.get((material,gas));meta=native.get((material,gas),{})
             row.update({gas+'_loading_mol_kg':pair[0]if pair else None,gas+'_std_mol_kg':pair[1]if pair else None,
+                gas+'_raw_error_mol_kg':pair[1]if pair else None,gas+'_error_kind':meta.get('error_kind'),
                 gas+'_statistical_convergence':'unknown'if pair else'not_available'})
             for key in ['production_cycles','initialization_cycles','temperature_K','pressure_Pa','force_field','guest_definition','data_path','data_sha256']:
                 row[gas+'_'+key]=meta.get(key)
@@ -299,7 +343,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
                 raise ValueError('existing TOP directory has different or partial contents; choose a new path')
     buffer=io.StringIO(newline='');writer=csv.DictWriter(buffer,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows);csv_raw=buffer.getvalue().encode()
     lines=['# Native adsorption observations','',
-        'GCMC absolute loading: mol/kg framework. Statistical convergence: unknown.',
+        'GCMC absolute loading: mol/kg framework. Statistical convergence: unknown.', _ERROR_SCOPE,
         'Production and initialization cycles are recorded separately; short runs do not establish equilibration.',
         'cDFT mol/L and GCMC mol/kg are not interchangeable; no mixed-method ranking or automatic unit conversion is performed.']
     if len(gases)>=2:lines+=['Single-component uptake ratio; not IAST selectivity.']
@@ -307,7 +351,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
         lines+=['Explicit exploratory combined ranking uses only each material within its own method gas pair. cDFT and GCMC use different Hamiltonians; this is not a matched-model validation or a mixture selectivity. Original densities and loadings remain separate, without filling missing cDFT values.']
     lines+=['','| Material | Method | Native observations |','|---|---|---|']
     for row in rows:
-        observed='; '.join(f'{g}: {row[g+"_loading_mol_kg"]} mol/kg; production={row[g+"_production_cycles"]}; initialization={row[g+"_initialization_cycles"]}'for g in gases if row[g+'_loading_mol_kg']is not None)
+        observed='; '.join(f'{g}: {row[g+"_loading_mol_kg"]} ± {row[g+"_raw_error_mol_kg"]} mol/kg ({row[g+"_error_kind"]}); production={row[g+"_production_cycles"]}; initialization={row[g+"_initialization_cycles"]}'for g in gases if row[g+'_loading_mol_kg']is not None)
         if reference_gases:
             observed+='; '+'; '.join(f'cDFT {gas}: {row["cdft_"+gas+"_density_mol_L"]} mol/L ({row["cdft_"+gas+"_density_status"]})' for gas in reference_gases)
         if ranking_policy=='within_method_ratio_combined':
@@ -340,7 +384,7 @@ def collect_adsorption_summary(work_dir,gases,output_csv,output_markdown,*,owned
             raise ValueError('summary changed during publication')
     declared_gases=set(gases)|set(reference_gases)
     coverage=all((m,g)in values or reference.get((m,g))is not None for m in materials for g in declared_gases)
-    return {'ok':True,'status':'success','rows':rows,'row_count':len(rows),'output_csv':str(output_csv),
+    return {'ok':True,'status':'success','uncertainty_scope':_ERROR_SCOPE,'rows':rows,'row_count':len(rows),'output_csv':str(output_csv),
         'output_markdown':str(output_markdown),'top_cif_dir':str(top_manifest_path.parent)if top_manifest_path else None,
         'output_dir':str(top_manifest_path.parent)if top_manifest_path else None,
         'top_subset_manifest':str(top_manifest_path)if top_manifest_path else None,'top_materials':top_files,'source_files':sorted(facts),'source_facts':facts,'output_facts':output_facts,
@@ -387,5 +431,5 @@ def summary_dependency_identity(arguments,project_root):
         if not cifs or len(cifs)>512:raise ValueError('analysis cache CIF inventory exceeds bound')
         for path in cifs:_read(root,path,facts,budget,16*1024*1024)
     from .slurm import _gas_preset
-    return {'owner_root':str(root),'sources':facts,'parameters':arguments,
+    return {'owner_root':str(root),'sources':facts,'parameters':arguments,'error_schema':2,
             'gas_aliases':{gas:_gas_preset(gas)for gas in gases}}

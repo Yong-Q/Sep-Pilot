@@ -12,6 +12,30 @@ def inspect_pore(root, work, arguments, result):
     path = Path(arguments['output_csv'])
     if not path.is_absolute() or str(path) != result.get('output_csv') or str(work) != result.get('work_dir'):
         raise ValueError('Zeo++ CSV or attempt directory differs from dispatch')
+    # A completed allocation can still hold NFS write delegations.
+    # Start the CSV and raw-file recalls together for small batches. Never
+    # use directory names as material evidence, or follow a directory link.
+    from .workload_budget import _owned_fd, recall_observations
+    import os
+    paths = [path]
+    if 0 < result['n_mofs'] <= 128:
+        directory = work / 'output'
+        try:
+            fd = _owned_fd(root, directory, directory=True)
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                with os.scandir(fd) as entries:
+                    for index, entry in enumerate(entries):
+                        if index >= 128:
+                            break
+                        if entry.is_dir(follow_symlinks=False):
+                            paths.extend(directory / entry.name / (entry.name + suffix)
+                                         for suffix in ('.res', '.sa', '.volpo'))
+            finally:
+                os.close(fd)
+    recall_observations(root, paths)
     data, source = read_owned(root, path, limit=2*1024**2)
     rows = list(csv.DictReader(io.StringIO(data.decode('utf-8'))))
     count = result['n_mofs']
@@ -38,7 +62,7 @@ def inspect_pore(root, work, arguments, result):
                     raise ValueError(f'Zeo++ {name} probe radius or sample count differs from plan')
             for field, index in fields.items():
                 value = float(parts[index])
-                if not math.isfinite(value) or value < 0 or float(row[field]) != float(f'{value:.4f}'):
+                if not math.isfinite(value) or value < 0 or float(row[field]) not in (value, float(f'{value:.4f}')):
                     raise ValueError(f'Zeo++ {name} {field} does not match raw output')
             raw_sources.append(fact)
     return dict(source=source, raw_sources=raw_sources if len(rows)<=24 else [],

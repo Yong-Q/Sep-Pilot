@@ -295,6 +295,10 @@ class SessionMemory:
         return obj
 
 
+_PLAN_CONTROLS = frozenset({'record_workflow_draft', 'propose_workflow_patch',
+                            'apply_workflow_patch', 'execute_workflow'})
+
+
 class Session:
     """Interactive session with human-in-the-loop.
 
@@ -1724,9 +1728,12 @@ class Session:
             except PermissionError:
                 parameter_edit = None
         runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
-        from .csv_export_edit import additional_csv_patch
+        from .csv_export_edit import additional_csv_patch, pending_table_extension
         csv_append = additional_csv_patch(executable_steps, changes, self.goal_contract,
             runtime, self._current_parameter_instruction())
+        if not csv_append:
+            csv_append = pending_table_extension(executable_steps, changes, self.goal_contract,
+                runtime, self._current_parameter_instruction())
         if csv_append:
             from .control_policy import require_user_control_source
             try:
@@ -1976,7 +1983,9 @@ class Session:
             existing_csv_steps = get_store().get_line(self._current_line_id).get('steps', [])
             def csv_append_valid():
                 expected = patch['additional_csv']
-                fresh = additional_csv_patch(existing_csv_steps, patch['changes'],
+                from .csv_export_edit import pending_table_extension
+                check = pending_table_extension if 'patch_sha256' in expected else additional_csv_patch
+                fresh = check(existing_csv_steps, patch['changes'],
                     self.goal_contract, self._runtime_snapshot() if self._runtime_snapshot else {},
                     self._current_parameter_instruction())
                 return (fresh is not None and
@@ -4122,7 +4131,7 @@ class Session:
         self.context["messages_count"] = len(self.messages)
         self.context["tool_calls_count"] = len(self.memory.tool_call_log)
 
-    def _trim_messages(self, messages: List[Dict], max_tokens: int = 80000) -> List[Dict]:
+    def _trim_messages(self, messages: List[Dict], max_tokens: int = 80000, *, force_summary=False) -> List[Dict]:
         """Trim messages to fit within token budget, preserving system/user first messages
         and most recent messages. Based on AutoGen's middle-removal pattern.
 
@@ -4133,7 +4142,7 @@ class Session:
         removed middle is compressed into a dialogue summary that preserves the
         user's actual questions + assistant conclusions (not just tool results)."""
         total = sum(self._estimate_tokens(json.dumps(m, default=str)) for m in messages)
-        if total <= max_tokens:
+        if total <= max_tokens and not force_summary:
             return messages
 
         # Keep first 2 messages (user question + system reminder) and recent messages
@@ -4338,6 +4347,10 @@ class Session:
         from .project_skills import context_view, project
         cards, suggested_schemas = project(self, agent, runtime)
         live_context += context_view(cards)
+        if (getattr(self, '_recipe_library', None) and
+                (cards or agent.name in {'lead-orchestrator', 'patcher', 'supervisor', 'operations'})):
+            from .failure_memory import project_hints
+            live_context += project_hints(self, runtime, cards)
         if agent.name == 'lead-orchestrator' and (self._pending_workflow_patch or self.context.get('withdrawn_workflow_patches')):
             from .workflow_proposals import proposal_state
             live_context += '\n[CURRENT WORKFLOW CANDIDATES: diagnostic, not authorization]\n'+json.dumps(proposal_state(self),ensure_ascii=False)
@@ -4482,6 +4495,11 @@ class Session:
             [f.__name__ for f in agent.functions]
         ) if agent.functions else []
         tools=request_tools(coordinator_policy,tools)
+        if getattr(self, '_planning_reserve', False):
+            tools = [tool for tool in tools if tool['name'] in _PLAN_CONTROLS]
+            live_context += ('\n[Planning reserve] No further exploratory reads in this segment. '
+                             'Use existing evidence to propose or advance the authorized workflow. '
+                             'If required input is absent, explain the blocker without guessing.\n')
 
         # Hard guard: strip any assistant tool_use blocks not immediately followed by tool_result
         self._sanitize_messages()
@@ -4524,7 +4542,10 @@ class Session:
             evidence_root=self._evidence_root,
             owner={key: request_owner.get(key, '') for key in ('username', 'conv_id')},
             trusted_calls=self.memory.tool_call_log)
-        trimmed = self._trim_messages(request_messages)
+        # A token estimate alone misses large serialized tool histories.
+        # Use the existing paired dialogue summary before adding live state.
+        crowded = control_compaction.get('characters_after', 0) > 175_000
+        trimmed = self._trim_messages(request_messages, force_summary=True) if crowded else self._trim_messages(request_messages)
 
         # Post-trim cleanup: middle-removal can break tool_use↔tool_result pairing
         # in BOTH directions:
@@ -4734,7 +4755,8 @@ class Session:
         streamed_text = ''
         last_stream_update = 0.0
         with self.client.messages.stream(**kwargs) as stream:
-            for _ev in stream:  # raw events → check interrupt on every chunk
+            from .provider_tool_json import guarded_stream_events
+            for _ev in guarded_stream_events(stream):  # raw events → check interrupt on every chunk
                 if self._interrupt_requested():
                     interrupted = True
                     break
@@ -4890,6 +4912,7 @@ class Session:
         # Track consecutive skips across ALL rounds (not just within one round)
         total_consecutive_skips = 0
         max_consecutive_skips = 5
+        exhausted_rounds = 0
         coordinator_denials=0
         self.context.pop('coordinator_custody_stop',None)
         from .failure_budget import CrossDelegationFailureBudget
@@ -5037,7 +5060,15 @@ class Session:
             # the whole multi-round run.
             self._api_failures = getattr(self, "_api_failures", 0)
             try:
-                response = self._call_api(agent)
+                used = len(self.memory.tool_call_log) - _segment_tool_log_start
+                self._planning_reserve = bool(
+                    agent.name == 'lead-orchestrator' and self._on_workflow_start
+                    and _MAX_TOTAL_TOOLS_PER_SEGMENT <= used < _MAX_TOTAL_TOOLS_PER_SEGMENT + 3
+                    and not self.goal_contract.approved_plan_version)
+                try:
+                    response = self._call_api(agent)
+                finally:
+                    self._planning_reserve = False
                 self._api_failures = 0
                 # User interrupt may have fired MID-stream (streaming cut the
                 # generation short). Freeze NOW — don't process the partial
@@ -5517,6 +5548,7 @@ class Session:
             # not a word list in the first greeting or a historical message.
 
             tool_results = []
+            budget_denials = 0
             _effective_agent = agent  # Tracks agent through handoff chain within this batch
             _original_func_map = func_map  # Keep original func_map for handoff calls
 
@@ -5821,9 +5853,9 @@ class Session:
                 # Reserve a bounded planning window after expensive preflight
                 # reads. These controls still validate scope and authorization.
                 planning = (agent.name == 'lead-orchestrator' and self._on_workflow_start
-                            and tc.name in {'record_workflow_draft', 'propose_workflow_patch',
-                                            'apply_workflow_patch', 'execute_workflow'})
+                            and tc.name in _PLAN_CONTROLS)
                 if _segment_total_tools >= _MAX_TOTAL_TOOLS_PER_SEGMENT + (3 if planning else 0):
+                    budget_denials += 1
                     print(f"  🛑 Total tool budget exhausted: {_segment_total_tools}/{_MAX_TOTAL_TOOLS_PER_SEGMENT} tools in this segment", flush=True)
                     tool_results.append({
                         "type": "tool_result",
@@ -6372,6 +6404,12 @@ class Session:
                 print(f"  ⚠️ reconciliation pass failed: {_recon_e}", flush=True)
 
             self.messages.append({"role": "user", "content": tool_results})
+            exhausted_rounds = (exhausted_rounds + 1 if tool_calls and budget_denials == len(tool_calls) else 0)
+            if exhausted_rounds >= 2:
+                self.task_complete = False
+                self.last_text = '本段工具调用预算已用尽，连续两轮未执行新工具。已保存当前计划和作业状态，本轮未完成。'
+                self._checkpoint('tool_budget_stalled')
+                return self.last_text
             if coordinator_denials>=3:
                 from .coordinator_custody import bounded_stop_reply
                 self.context['coordinator_custody_stop']={'status':'planning_incomplete',

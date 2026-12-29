@@ -234,22 +234,46 @@ def _owned_artifact_observations(node, evidence_root, remaining):
 
 
 def referenced_native_steps(state, evidence_root, answer):
-    """Cheap identity match only; this grants no source or scientific authority."""
+    """Resolve displayed file names to current steps, never to paths supplied by the model."""
     import re
-    if not evidence_root or not isinstance(state,dict) or not isinstance(answer,str):return []
-    scope=Path(evidence_root).absolute().parent
-    if (state.get('username'),state.get('conv_id'))!=(scope.parent.name,scope.name):return []
-    found=[]
-    for step,node in list((state.get('nodes') or {}).items())[:128]:
-        if node.get('status') not in {'succeeded','prefinish'}:continue
-        dossier=node.get('validation_dossier') or {}
-        identities=[dossier.get('evidence_call_id'),dossier.get('evidence_path')]
-        identities.extend(str(job) for job in node.get('job_ids',[]))
-        identities.extend(_artifact_reference_aliases(node,dossier,scope))
-        if any(isinstance(value,str) and len(value)>=3 and re.search(
-                r'(?<![A-Za-z0-9])'+re.escape(value)+r'(?![A-Za-z0-9])',answer)
-                for value in identities if value):found.append(step)
-    return found
+    if not evidence_root or not isinstance(state, dict) or not isinstance(answer, str):
+        return []
+    scope = Path(evidence_root).absolute().parent
+    if (state.get('username'), state.get('conv_id')) != (scope.parent.name, scope.name):
+        return []
+    nodes = state.get('nodes') or {}
+    found, short_names = set(), {}
+    for step, node in list(nodes.items())[:128]:
+        if node.get('status') not in {'succeeded', 'prefinish'}:
+            continue
+        dossier = node.get('validation_dossier') or {}
+        identities = [dossier.get('evidence_call_id'), dossier.get('evidence_path')]
+        identities.extend(str(job) for job in node.get('job_ids', []))
+        identities.extend(_artifact_reference_aliases(node, dossier, scope))
+        if any(isinstance(value, str) and len(value) >= 3 and re.search(
+                r'(?<![A-Za-z0-9])' + re.escape(value) + r'(?![A-Za-z0-9])', answer)
+                for value in identities if value):
+            found.add(step)
+        # A local export is often displayed as a relative path or just the
+        # download's filename. Only use aliases of declared, owned outputs.
+        if len(nodes) > 128 or node.get('contract', {}).get('tool') != 'run_analysis_sandbox':
+            continue
+        for value in node['contract'].get('expected_outputs', []):
+            path = value.get('path') if isinstance(value, dict) else value
+            if not isinstance(path, str):
+                continue
+            path = Path(path)
+            if not path.is_relative_to(scope) or '..' in path.parts or not path.suffix:
+                continue
+            relative = str(path.relative_to(scope))
+            if re.search(r'(?<![a-zA-Z0-9_./\\-])(?:\.\.\./|…/|\./)?'
+                         + re.escape(relative) + r'(?![a-zA-Z0-9_/\\-]|\.[a-zA-Z0-9])', answer):
+                found.add(step)
+            short_names.setdefault(path.name, set()).add(step)
+    for filename, owners in short_names.items():
+        if len(owners) == 1 and ('`' + filename + '`' in answer or '[' + filename + '](' in answer):
+            found.update(owners)
+    return [step for step in nodes if step in found]
 
 
 def _report_observations(node, step, result, facts, root, proof):
@@ -407,6 +431,7 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
     workflow_id = WorkflowStore.identity(state['username'], state['conv_id'])
     if state.get('workflow_id', workflow_id) != workflow_id:
         return []
+    cited = set(referenced_native_steps(state, root, answer)) if answer is not None else None
     sources = []
     remaining = 4 * 1024 * 1024
     for step, node in list((state.get('nodes') or {}).items())[:128]:
@@ -415,13 +440,8 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
         dossier = node.get('validation_dossier') or {}
         if node.get('status') not in {'succeeded', 'prefinish'}:
             continue
-        if answer is not None:
-            import re
-            identities = [dossier.get('evidence_call_id'), dossier.get('evidence_path')]
-            identities.extend(str(job) for job in node.get('job_ids', []))
-            identities.extend(_artifact_reference_aliases(node,dossier,root.parent))
-            if not any(isinstance(value, str) and len(value) >= 3 and re.search(r'(?<![A-Za-z0-9])' + re.escape(value) + r'(?![A-Za-z0-9])', answer) for value in identities if value):
-                continue
+        if cited is not None and step not in cited:
+            continue
         if remaining <= 0 or len(sources) >= 16: break
         try:
             if node.get('contract', {}).get('tool') == 'compare_paired_metrics':

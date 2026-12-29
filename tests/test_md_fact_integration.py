@@ -142,3 +142,65 @@ def test_owned_terminal_md_inspection_survives_scheduler_history_purge(md_run, m
     result = registry._exec_inspect_run({'run_id': '109107'})
     assert result['state'] == 'COMPLETED' and result['source'] == 'owned_job_watch_receipt'
     assert result['md_native']['solver_log']['final_minimization']['native_tolerance_stop'] is False
+
+
+def _production_block(rows='72 299 1000\n76 297 1010\n80 296 980\n'):
+    return f'''SEPPILOT_STAGE production begin
+Setting up Verlet run ...
+Unit style : real
+Step Temp Volume
+{rows}Loop time of 0.4 on 2 procs for 8 steps with 424 atoms
+SEPPILOT_STAGE production end
+'''
+
+
+def test_md_inspection_separates_production_from_minimization_and_run_zero(md_run):
+    from bimem_agent.result_inspector import inspect_md_run
+    (md_run / 'md_result.json').write_text(json.dumps({'mode': 'md', 'success': True}))
+    with (md_run / 'solver.log').open('a') as log:
+        log.write(_production_block())
+        log.write('Setting up Verlet run ...\nStep Temp Volume\n80 300 9999\nLoop time of 0 on 2 procs for 0 steps\n')
+    facts = inspect_md_run(md_run)
+    sampled = facts['production_thermo']
+    assert sampled['source_sha256'] == facts['artifacts']['solver.log']['sha256']
+    assert sampled['native_steps'] == 8 and sampled['native_mpi_tasks'] == 2
+    assert sampled['sample_count'] == 3 and sampled['volume_change_percent'] == pytest.approx(-2)
+    assert sampled['first']['values']['Temp'] == 299 and sampled['last']['values']['Volume'] == 980
+    assert sampled['column_units']['Volume'] == 'angstrom^3'
+    assert sampled['convergence'] == 'unknown' and sampled['scientific_acceptance'] is False
+    assert sampled['first']['line'] < sampled['last']['line'] < sampled['loop_summary_line']
+
+
+@pytest.mark.parametrize('case', ['missing_marker', 'duplicate', 'truncated', 'reset', 'nonfinite', 'zero_steps'])
+def test_ambiguous_production_never_returns_an_endpoint_estimate(case):
+    from agents.md_production import production_summary
+    raw = _production_block()
+    if case == 'missing_marker':
+        raw = raw.split('SEPPILOT_STAGE production end')[0]
+    elif case == 'duplicate':
+        raw *= 2
+    elif case == 'truncated':
+        raw = raw.replace('80 296 980\n', '')
+    elif case == 'reset':
+        raw = raw.replace('76 297', '70 297')
+    elif case == 'nonfinite':
+        raw = raw.replace('296 980', '296 NaN')
+    elif case == 'zero_steps':
+        raw = raw.replace('8 steps', '0 steps')
+    assert production_summary(raw.encode()) is None
+
+
+def test_legacy_open_empty_md_artifacts_do_not_trigger_nfs_reader_open(tmp_path, monkeypatch):
+    from bimem_agent import result_inspector
+    for name in ('md_result.json', 'solver.log'):
+        (tmp_path / name).touch()
+    original = result_inspector.os.open
+
+    def check(path, *args, **kwargs):
+        if path in ('md_result.json', 'solver.log'):
+            pytest.fail('attempted to open a live empty writer')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(result_inspector.os, 'open', check)
+    observed = result_inspector.inspect_md_run(tmp_path)
+    assert not observed['ok'] and not observed['artifacts']

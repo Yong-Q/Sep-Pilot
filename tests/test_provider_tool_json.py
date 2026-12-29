@@ -42,3 +42,28 @@ def test_session_bounded_correction_has_no_speculative_tool_execution(tmp_path,f
  assert all(x['executed'] is False for x in s.context['provider_tool_json_errors'])
  if failures==1:assert '说明' in answer
  else:assert '连续两次' in answer and not s.task_complete
+
+
+def test_local_sdk_parser_failure_is_redacted_and_retryable():
+ from agents.provider_tool_json import guarded_stream_events
+ def stream():
+  yield 'partial'
+  try:
+   raise ValueError('invalid escape')
+  except ValueError as exc:
+   raise ValueError('Unable to parse tool parameter JSON from model. Error: invalid escape. JSON: secret-token') from exc
+ events=guarded_stream_events(stream())
+ assert next(events)=='partial'
+ with pytest.raises(MalformedProviderToolJSON) as error:
+  next(events)
+ assert 'secret-token' not in ''.join(traceback.format_exception(error.value))
+ assert error.value.__context__ is None
+
+
+def test_unrelated_stream_errors_are_not_model_retry_signals():
+ from agents.provider_tool_json import guarded_stream_events
+ def stream():
+  yield 1
+  raise ValueError('unrelated')
+ with pytest.raises(ValueError,match='unrelated'):
+  list(guarded_stream_events(stream()))

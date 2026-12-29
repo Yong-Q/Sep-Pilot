@@ -298,3 +298,70 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
                     or job.get('failed') is not False or (job.get('username'),job.get('conv_id'))!=(runtime['username'],runtime['conv_id'])):continue
         return binding
     return None
+
+
+def review_needs_recovery(record):
+    if not isinstance(record, dict):
+        return False
+    pair = record.get('phase'), record.get('review_status')
+    return pair == ('verifying', 'pending') or (
+        pair == ('obsolete', 'cancelled') and str(record.get('turn_uid')).startswith('lifecycle:'))
+
+
+def interrupted_review(session, username, conv_id, uid):
+    """Return an interrupted draft only for the same completed workflow and turn."""
+    record = session.context.get('answer_delivery') or {}
+    if (not review_needs_recovery(record)
+            or not uid or record.get('turn_uid') != uid
+            or record.get('username') != username or record.get('conv_id') != conv_id
+            or record.get('runtime_completed') is not True or not record.get('native_bindings')
+            or record.get('source_gaps') or not record.get('sources')
+            or getattr(session, '_active_answer_delivery_id', None)
+            or getattr(session, '_pending_user_interaction', None)
+            or getattr(session, '_pending_workflow_patch', None)):
+        return None
+    pid = record.get('owner_pid')
+    if type(pid) is not int or not 0 < pid < 2**31:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return None
+    else:
+        return None
+    goal = session.goal_contract.to_dict()
+    state = session._runtime_snapshot() or {}
+    if (state.get('status') != 'completed' or state.get('user_paused')
+            or (state.get('username'), state.get('conv_id')) != (username,conv_id)
+            or digest(goal) != record.get('goal_sha256')):
+        return None
+    for binding in record['native_bindings']:
+        node = state['nodes'].get(binding['step_id']) or {}
+        if (node.get('status') != 'succeeded' or not node.get('token')
+                or node['token'] != binding.get('token')
+                or node.get('attempt_id') != binding.get('attempt_id')
+                or (node.get('job_ids') or []) != binding.get('job_ids')):
+            return None
+    root = Path(session._evidence_root)
+    key = record.get('draft_id','')
+    if (len(key) != 64 or any(c not in '0123456789abcdef' for c in key)
+            or root.resolve(strict=True) != root or root.parent.name != conv_id
+            or root.parent.parent.name != username):
+        return None
+    path = root / ('answer-draft-' + key + '.json')
+    if str(path) != record.get('evidence_path'):
+        return None
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4*1024**2:
+            return None
+        saved = json.loads(f.read(info.st_size+1))
+    text = saved['text']
+    event = saved['review_event']
+    identity = draft_identity(username, conv_id, uid, goal, text, event)
+    if (identity['draft_id'] != key or json.loads(json.dumps(identity)) != saved['draft']
+            or text != session.last_text or not sources_unchanged(identity['sources'])):
+        return None
+    return event['payload']['question'], text

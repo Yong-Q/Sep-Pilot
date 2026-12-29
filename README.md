@@ -49,6 +49,19 @@ For example, ask “Which tools would you use for pore geometry, equilibrium ads
 
 When a native tool lacks a transformation, the agent can write and correct a Python script in the sandbox. After a verified delivery, eligible offline scripts become discoverable in new conversations under the same account and model connection. The planner sees brief method hints and can inspect a specific script by its digest. Each new workflow must bind its own inputs, parameters and output directory. [Skill selection and reuse](docs/project-skills.md) explains the checks, privacy limits and how to turn off learning.
 
+A separate account index records recurring failures by tool, error class and input type. At most three short reminders enter a model request. A corrected sandbox run earns credit only after the answer passes review with matching execution evidence. The agent must still validate the current inputs.
+
+### Searching local papers
+
+The literature tool can combine curated sources and paper metadata with page excerpts from a private SQLite FTS5 index. Build the index offline from a trusted, shared PDF collection and export its absolute path before starting the server.
+
+```bash
+python -m bimem_agent.knowledge.page_index /absolute/path/to/papers /absolute/path/to/new-index.sqlite
+export BIMEM_PAPER_INDEX=/absolute/path/to/new-index.sqlite
+```
+
+Use a fresh filename for each snapshot. The index contains paper text. Anyone with access to the literature tool can retrieve excerpts from this collection. Keep it outside the repository and include only papers intended for that audience. Results identify the page and document hash. The optional legacy model runs on local misses only when explicitly requested. See [retrieval and recovery](docs/project-skills.md#retrieval-and-recovery).
+
 ### Example: screening membranes for CO₂/N₂ separation
 
 ![Parallel GCMC, cDFT and MD calculations feed into verification, recovery and candidate ranking](docs/figures/05_scheme1.png)

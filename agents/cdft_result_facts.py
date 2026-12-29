@@ -75,6 +75,53 @@ def _input_facts(data):
         'model_comparison_note':'Compare the complete actual guest/framework models, mixing rule and electrostatics; gas names do not establish the same Hamiltonian.'}
 
 
+_PRINTED_SCALAR = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
+
+
+def _minimization_trace(text, total_density):
+    """Describe one uninterrupted printed scalar series, never infer an optimizer test."""
+    started = ended = False
+    count = rises = falls = tail = 0
+    first = last = None
+    for line in io.StringIO(text):
+        token = line.strip()
+        if token.casefold() == 'start minimization':
+            if started:
+                return None
+            started = True
+            continue
+        if not started or not token:
+            continue
+        if len(token) > 64 or not _PRINTED_SCALAR.fullmatch(token):
+            if token.lower().lstrip('+-') in ('nan', 'inf', 'infinity'):
+                return None
+            ended = True
+            continue
+        if ended or count >= 100000:
+            return None
+        value = float(token)
+        if not math.isfinite(value):
+            return None
+        if count == 0:
+            first = token
+        else:
+            rises += value > previous
+            falls += value < previous
+        tail = tail + 1 if count and value == previous else 1
+        last, previous = token, value
+        count += 1
+    if count < 2:
+        return None
+    return {
+        'samples': count, 'first_printed': first, 'last_printed': last,
+        'increases': rises, 'decreases': falls, 'nonincreasing': rises == 0,
+        'nondecreasing': falls == 0, 'equal_tail_samples': tail,
+        'last_matches_total_density': None if total_density is None else previous == total_density,
+        'scope': 'Equal printed values in solver.log only establish agreement at display precision. '
+                 'Optimizer status, residuals and accepted iteration counts require separate evidence.',
+    }
+
+
 def _outputs(data,gases):
     lines=data.decode('utf-8',errors='replace').splitlines();values={};active=False
     for line in lines:
@@ -90,9 +137,23 @@ def _outputs(data,gases):
     expected=set(range(len(gases)));offset=1 if set(values)==set(range(1,len(gases)+1)) else 0
     if set(values)!={i+offset for i in expected}:raise ValueError('missing or ambiguous native gas densities')
     text='\n'.join(lines);pressure=re.findall(r'Pressure of bulk:\s*(\S+)\s+atm',text)
-    return {'components':{gas:values[i+offset] for i,gas in enumerate(gases)},
+    facts={'components':{gas:values[i+offset] for i,gas in enumerate(gases)},
         'pressure_atm':_finite(pressure[-1]) if len(pressure)==1 else None,
         'density_basis':'native simulation-cell average, mol/L; not mol/kg-framework'}
+    totals = re.findall(r'^\s*total density:\s*(\S+)', text, re.M | re.I)
+    if len(totals) == 1:
+        total = _finite(totals[0])
+        if total < 0:
+            raise ValueError('negative total number density')
+        facts['total_density_molec_A3'] = total
+        # The native conversion can differ from a separate SI conversion of the rounded total.
+        component_sum = sum(item['density_mol_L'] for item in values.values())
+        if total > 0 and math.isclose(component_sum, total * (1e4 / 6.023), rel_tol=1e-5):
+            facts['density_conversion_note'] = (
+                'Printed component sum is consistent with 6.023e23 molecules/mol. '
+                'An independent SI conversion (6.02214076e23) can differ by about 0.014%. '
+                'Use native mol/L for comparisons and label any separate conversion.')
+    return facts
 
 
 def _henry(data,gases,temperature):
@@ -140,6 +201,13 @@ def inspect_cdft_quality(work_dir, *, owned_root, gases, expected_materials, job
     root_fd=_owned_fd(Path('/'),root,directory=True)
     os.close(root_fd)
     listing(work)
+    if len(names) <= 128:
+        from .workload_budget import recall_observations
+        paths = [work / 'results.csv']
+        paths.extend(work / 'input_dir' / name / leaf for name in names
+                     for leaf in ('input.dat', 'output.dat', 'hr.dat', 'solver.log',
+                                  'stderr.log', 'execution.json'))
+        recall_observations(root, paths)
     input_names=listing(work/'input');run_names=listing(work/'input_dir');budget=[0]
     report={'schema_version':1,'work_dir':str(work),'expected_materials':names,'gases':list(gases),
         'input_materials':[n[:-4] for n in input_names if n.endswith('.dat')], 'run_materials':run_names,
@@ -218,6 +286,10 @@ def inspect_cdft_quality(work_dir, *, owned_root, gases, expected_materials, job
                 item['technical_completion']=observed['exit_code']==0 and not observed['timed_out'] and item['output_valid']
             except (ValueError,TypeError) as error:item['errors'].append('execution receipt: '+str(error))
         if item['errors']:item['native_convergence']=None;item['technical_completion']=False if item['technical_completion'] is True else item['technical_completion']
+        elif log and item['output_valid']:
+            trace = _minimization_trace(text, item['output_facts'].get('total_density_molec_A3'))
+            if trace:
+                item['minimization_trace'] = trace
     items=list(report['materials'].values())
     report['complete_material_outputs']=(set(report['input_materials'])==set(names) and set(run_names)==set(names)
         and all(x['output_valid'] and not x['errors'] for x in items))
@@ -262,6 +334,7 @@ def inspect_cdft_batch_quality(work_dir, *, owned_root, gases, source_input_dir=
             if not copied or copied['sha256']!=item['sha256'] or copied['size']!=item['bytes']:
                 material['errors'].append('copied input does not match the original declared source')
                 material['native_convergence']=None
+                material.pop('minimization_trace',None)
                 report['complete_material_outputs']=False
         report['warnings']=sorted({warning for item in report['materials'].values()
             for warning in item.get('input_facts',{}).get('warnings',[])})

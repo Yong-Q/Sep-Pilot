@@ -37,6 +37,8 @@ def test_explicit_md_directory_has_predictable_expected_paths(tmp_path, monkeypa
         args['temperature'] = 298
     receipt = registry._exec_md_optimize(args)
     assert capture_submission[0]['work_dir'] == str(expected)
+    assert '--publish-result' in shlex.split(capture_submission[0]['command'])
+    assert '| tee' not in capture_submission[0]['command']
     assert parameters(capture_submission[0])['output_dir'] == str(expected)
     assert receipt['expected_structure_path'] == str(expected / ('framework_clean' + suffix))
     assert receipt['result_json_path'] == str(expected / 'md_result.json')
@@ -69,6 +71,9 @@ def test_md_schema_exposes_outputs_and_rejects_cross_session_directory(tmp_path,
     from agents.watch_context import set_context, clear_context
     tool = registry.get_registry().get('run_md_optimize')
     assert 'output_dir' in tool.input_schema['properties']
+    assert {'partition', 'nodelist', 'cpus_per_task', 'n_procs', 'memory_mb'}.isdisjoint(tool.input_schema['properties'])
+    assert all(value in tool.description for value in ('DAG scheduler', 'MPI launcher', 'thermo_history.json',
+                                                       'native_mpi_tasks', 'production block'))
     assert all(value in tool.description for value in ('_opt.cif', '_md.cif', 'md_result.json', 'energy', 'output_cif'))
     set_context('alice', 'one', 'adsorption', '')
     try:

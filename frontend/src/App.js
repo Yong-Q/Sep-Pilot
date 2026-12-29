@@ -252,6 +252,7 @@ function TaskPanel({ tasks, activeConvId }) {
           </div>
         )}
         {list.map(t => {
+          const cleaning = ['CG', 'COMPLETING'].includes(t.raw_status);
           const meta = STATE_META[t.state] || STATE_META.UNKNOWN;
           const active = isActive(t);
           const sub = parseJobTime(t.submitted_at);
@@ -265,7 +266,8 @@ function TaskPanel({ tasks, activeConvId }) {
                    title={t.job_id + '（点击查看进度）'}>
                 <span className={'task-dot' + (meta.pulse ? ' task-dot-pulse' : '')} style={{ background: meta.color }} />
                 <span className="task-title">{t.gas ? (t.gas + ' · ' + (cif || t.job_id)) : t.job_id}</span>
-                <span className="task-state" style={{ color: meta.color }}>{meta.label}</span>
+                <span className="task-state" style={{ color: meta.color }}>{cleaning ? '清理中' : meta.label}</span>
+                {t.progress_warning && <span title={t.progress_warning.reason}>⚠️</span>}
                 {t.state === 'PENDING' && t.resource_warning && <span title={t.pending_reason || '排队原因待查证'}>⚠️</span>}
                 {active && <span className="task-elapsed">{fmtElapsed(elapsed)}</span>}
               </div>
@@ -273,7 +275,9 @@ function TaskPanel({ tasks, activeConvId }) {
                 <div className="task-detail">
                   <div className="task-detail-grid">
                     <span className="task-k">作业号</span><span className="task-v">{t.job_id}</span>
-                    <span className="task-k">状态</span><span className="task-v" style={{ color: meta.color }}>{meta.icon} {t.state}</span>
+                    <span className="task-k">状态</span><span className="task-v" style={{ color: meta.color }}>{meta.icon} {cleaning ? 'COMPLETING' : t.state}</span>
+                    {t.node && <React.Fragment><span className="task-k">节点</span><span className="task-v">{t.node}</span></React.Fragment>}
+                    {t.progress_warning && <React.Fragment><span className="task-k">运行诊断</span><span className="task-v">{t.progress_warning.reason}</span></React.Fragment>}
                     <span className="task-k">提交</span><span className="task-v">{fmtTime(sub)}</span>
                     <span className="task-k">更新</span><span className="task-v">{fmtTime(upd)}</span>
                     {t.state === 'PENDING' && <React.Fragment><span className="task-k">排队原因</span><span className="task-v">{t.pending_reason || '待调度器返回原因'}{t.pending_age_seconds ? ' · ' + fmtElapsed(t.pending_age_seconds * 1000) : ''}</span></React.Fragment>}

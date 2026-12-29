@@ -423,6 +423,8 @@ class JobWatch:
         except Exception as e:
             print(f"  [JobWatch] batch state query failed: {e}", flush=True)
             batch = {}
+        from .job_progress import observe, sample_batch
+        samples = sample_batch(jobs, batch, now)
         for rec in jobs:
             job_id = rec["job_id"]
             hit = None if rec.get("scheduler_host") else batch.get(job_id)
@@ -478,6 +480,14 @@ class JobWatch:
                     cur.pop('pending_since_epoch',None)
                     cur.pop('pending_age_seconds',None)
                     cur.pop('resource_warning',None)
+                observe(cur, st, samples, now)
+                alert = cur.get('progress_warning') or {}
+                if (alert and alert['kind'] != cur.get('progress_alert') and not requested_stop
+                        and not cur.get('pending_notification') and cur.get('username') and cur.get('conv_id')):
+                    cur['progress_alert'] = alert['kind']
+                    self._queue_notification(cur, dict(job_id=job_id, state=state, kind='job_progress_warning',
+                        username=cur['username'], conv_id=cur['conv_id'],
+                        message=f"作业 {job_id}，{alert['reason']} 尚无终态，保留作业，不重提。"))
                 if terminal and failed and not cur.get("notified"):
                     cur["diagnosis"] = st.get("diagnosis") or {}
                 if terminal and not failed and state.upper() in {"UNKNOWN", "UNCONFIRMED", ""}:

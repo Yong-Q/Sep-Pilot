@@ -85,7 +85,7 @@ def _audit(raw,table,index):
     fields=reader.fieldnames
     if not fields or len(fields)>128 or len(set(fields))!=len(fields) or any(not f for f in fields):raise ValueError('CSV columns must be nonempty and unique')
     units=table.get('units',{})
-    if not isinstance(units,dict) or any(k not in fields or not isinstance(v,str) or not 0<len(v)<=80 for k,v in units.items()):raise ValueError('units must name actual columns')
+    if not isinstance(units,dict) or any(k not in fields or not isinstance(v,str) or not 0<len(v)<=80 for k,v in units.items()):raise ValueError(f'units must name actual columns. Available columns: {fields!r}')
     method=table.get('method_column')
     if method is not None and method not in fields:raise ValueError('method column missing')
     missing={k:0 for k in fields};nonfinite={k:0 for k in fields};finite={k:0 for k in fields};methods=set();count=0
@@ -152,6 +152,8 @@ def _validate_data_schema(schema,depth=0):
 
 
 def validate_output_schema(item):
+    if item.get('format') != 'csv' and any(item.get(k) is not None for k in ('required_columns','min_rows')):
+        raise ValueError('required_columns and min_rows are CSV-only. Use json_schema for JSON outputs.')
     schema = item.get('json_schema')
     if schema is None:
         return
@@ -197,7 +199,9 @@ def _publish_data_outputs(fd,out,observed,declared,audits):
     expected={item['name']:item for item in declared}
     if (not isinstance(observed,list) or len(observed)!=len(expected)
             or {item.get('name') for item in observed if isinstance(item,dict)}!=set(expected)):
-        raise ValueError('data output membership differs from approved declarations')
+        actual = {item.get('name') for item in observed if isinstance(item, dict)} if isinstance(observed, list) else set()
+        raise ValueError('data output membership differs from approved declarations: '
+                         f'missing={sorted(set(expected)-actual)!r}, unexpected={sorted(map(str,actual-set(expected)))[:8]!r}')
     source=os.open('rendered',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
     checked=[]
     try:
@@ -240,7 +244,19 @@ def _publish_data_outputs(fd,out,observed,declared,audits):
                     if len(row)!=len(header):raise ValueError('invalid CSV row width')
                 item.update(columns=header,rows=count)
             elif spec['format']=='txt':
-                if '\x00' in raw.decode('utf-8-sig'):raise ValueError('invalid text output bytes')
+                text = raw.decode('utf-8-sig')
+                if '\x00' in text:raise ValueError('invalid text output bytes')
+                # A caught ENOENT can otherwise be published as a scientific
+                # observation. Limit this check to missing mounted input names
+                # with an exact, declared counterpart under another suffix.
+                import re
+                mounts = {Path(a['sandbox_path']).stem:a['sandbox_path']
+                          for a in audits if a.get('sandbox_path')}
+                for missing in re.findall(r"No such file or directory: ['\"](/inputs/[A-Za-z0-9_.-]+)['\"]", text):
+                    actual = mounts.get(Path(missing).stem)
+                    if actual and actual != missing:
+                        raise ValueError(f'{name} contains an unresolved sandbox input error. '
+                                         f'Read {actual} instead of {missing} and recompute the evidence.')
             if spec.get('json_schema') is not None:
                 error=next(Draft7Validator(spec['json_schema']).iter_errors(value),None)
                 if error is not None:

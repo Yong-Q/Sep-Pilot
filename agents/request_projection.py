@@ -95,6 +95,9 @@ def project_control_history(messages,*,evidence_root,owner,minimum_characters=12
     """
     from .request_context_view import project_control_result
     view=copy.deepcopy(messages);before=len(json.dumps(messages,ensure_ascii=False,default=str));count=0;checked=0
+    # Leave enough headroom for live DAG state, role instructions and tool schemas.
+    # For a long context only, shrink older source reads backed by owned evidence.
+    pressure = before >= 150_000
     known={call.get('call_id'):call for call in trusted_calls or[]if isinstance(call,dict)}
     for index in range(len(view)-1,0,-1):
         message=view[index]
@@ -105,11 +108,13 @@ def project_control_history(messages,*,evidence_root,owner,minimum_characters=12
         for block in message['content']:
             if not isinstance(block,dict)or block.get('type')!='tool_result' or block.get('is_error'):continue
             call=calls.get(block.get('tool_use_id'));content=block.get('content')
-            if not call or not isinstance(call.get('name'),str) or not isinstance(content,str)or len(content)<minimum_characters or not evidence_root:continue
+            if not call or not isinstance(call.get('name'),str) or not isinstance(content,str) or not evidence_root:continue
+            older_read = pressure and index < len(view)-2 and call['name'] in {'read_file','grep_search'}
+            if len(content) < (min(5000, minimum_characters) if older_read else minimum_characters):continue
             try:obj=json.loads(content)
             except (ValueError,TypeError):continue
             if not isinstance(obj,dict)or obj.get('error')or obj.get('blocked')or obj.get('ok')is False:continue
-            if checked>=8:continue
+            if checked >= (20 if pressure else 8):continue
             checked+=1
             proof=_owned_record(evidence_root,owner,call['name'],call.get('input'),obj)
             if proof is None:continue
@@ -122,8 +127,8 @@ def project_control_history(messages,*,evidence_root,owner,minimum_characters=12
                 results=obj.get('results')
                 if not isinstance(results,list) or not all(isinstance(line,str) for line in results):continue
                 projected={key:copy.deepcopy(value) for key,value in obj.items() if key!='results'}
-                projected['results']=[line if len(line)<=700 else line[:700]+' … [matching line truncated in model view]' for line in results[:20]]
-                projected['model_view_truncated']=(len(results)>20 or any(len(line)>700 for line in results))
+                projected['results']=[line if len(line)<=700 else line[:700]+' … [matching line truncated in model view]' for line in results[:6 if older_read else 20]]
+                projected['model_view_truncated']=(len(results)>len(projected['results']) or any(len(line)>700 for line in results))
                 projected['model_view_note']='Search result excerpts only; the original owned tool receipt remains unchanged and can be inspected by its evidence reference. Truncated text is not evidence of absence.'
             elif call['name'] in CONTROL_TOOLS:
                 projected=project_control_result(obj,proof)

@@ -13,6 +13,8 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 
 
 def _executable(value):
@@ -167,6 +169,9 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
             block = _MD_TEMPLATE.format(temperature=temperature, pressure=pressure,
                 npt_ps=budgets['production_steps'] * timestep / 1000, timestep=timestep,
                 npt_steps=budgets['production_steps'], warmup_steps=budgets['warmup_steps'],
+                # Keep the normal cadence for long runs. Short tests also
+                # need intermediate observations in the production block.
+                thermo_interval=min(1000, (budgets['production_steps'] + 9) // 10),
                 equilibration_steps=budgets['equilibration_steps'],
                 initial_temperature=50.0 if budgets['warmup_steps'] else temperature,
                 output_path=_quoted(native))
@@ -227,18 +232,45 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
                 raise FileExistsError('MD CIF output already exists')
             write(output, atoms)
         result.update(success=True, output_cif=str(output))
+    except subprocess.CalledProcessError as exc:
+        result.update(error=f'{type(exc).__name__}: {exc}', native_returncode=exc.returncode)
     except Exception as exc:
         result['error'] = f'{type(exc).__name__}: {exc}'
     return result
 
 
+def _publish_result(work, payload):
+    """Publish one closed JSON file without exposing an open NFS writer."""
+    with tempfile.NamedTemporaryFile(dir=work, prefix='.md-result-', delete=False) as stream:
+        stream.write(payload.encode('utf-8'))
+        stream.flush()
+        os.fsync(stream.fileno())
+    # Hard linking within the same directory refuses an existing result.
+    # Retain the staged diagnostic if publishing fails.
+    os.link(stream.name, work / 'md_result.json')
+    os.unlink(stream.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--parameters', required=True, help='JSON object written by the registered MD tool')
+    parser.add_argument('--publish-result', action='store_true',
+                        help='Atomically publish md_result.json inside the approved work directory')
     args = parser.parse_args()
-    result = run(**json.loads(args.parameters))
-    print(json.dumps(result, indent=2))
-    return 0 if result['success'] else 1
+    parameters = json.loads(args.parameters)
+    result = run(**parameters)
+    status = result.get('native_returncode', 0 if result['success'] else 1)
+    if status < 0:
+        status = 128 - status  # conventional shell status for a signal
+    payload = json.dumps(result, indent=2, allow_nan=False)
+    print(payload, flush=True)
+    if args.publish_result:
+        try:
+            _publish_result(Path(parameters['output_dir']), payload)
+        except OSError as error:
+            print(f'MD result publication failed: {error}', file=sys.stderr)
+            return status or 1
+    return status
 
 _MINIMIZE_TEMPLATE = """
 variable a loop {n_iter}
@@ -300,10 +332,10 @@ run {equilibration_steps}
 print "SEPPILOT_STAGE equilibration end"
 unfix nvt_eq
 
-# ==== Step 4: NPT production (1.0 fs, {npt_ps}ps) ====
+# ==== Step 4: NPT production ({timestep} fs, {npt_ps}ps) ====
 timestep {timestep}
 fix npt all npt temp {temperature} {temperature} 100.0 iso {pressure} {pressure} 1000.0
-thermo 1000
+thermo {thermo_interval}
 print "SEPPILOT_STAGE production begin"
 run {npt_steps}
 print "SEPPILOT_STAGE production end"

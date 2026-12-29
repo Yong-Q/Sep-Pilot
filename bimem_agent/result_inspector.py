@@ -181,15 +181,25 @@ def _read_local_md_file(root: Path, name: str, limit: int):
     """Exact regular file, anchored to this run; never follow a symlink."""
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        # Legacy submissions may hold a zero-byte JSON or log file open
+        # throughout the job. Opening it can wait on an NFS writer lease.
+        before = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
+            raise ValueError('MD artifact must be a bounded nonempty regular file')
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                raise ValueError('MD artifact changed before reading')
+            raw = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+        linked = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        for observed in (after, linked):
+            if (not os.path.samestat(before, observed) or observed.st_size != len(raw)
+                    or len(raw) != before.st_size or observed.st_mtime_ns != before.st_mtime_ns):
+                raise ValueError('MD artifact changed while reading')
     finally:
         os.close(directory)
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError('MD artifact must be a regular file')
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError('MD artifact exceeds bounded read')
     return raw, {'path': str(root / name), 'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw)}
 
 
@@ -254,6 +264,18 @@ def inspect_md_run(work_dir: str | Path, mode: str | None = None, max_log_bytes:
             if line is not None: result['line_refs'][key] = {**artifact, 'line': line}
         result['errors'].extend(facts['errors'])
         result['warnings'].extend(facts['warnings'])
+        if result['mode'] == 'md' and recorded_mode in (None, 'md'):
+            from agents.md_production import production_summary
+            try:
+                production = production_summary(raw)
+            except (ValueError, OverflowError):
+                production = None
+            if production:
+                result['production_thermo'] = production
+                result['thermo_scope'] = ('solver_log describes the last minimization. '
+                                          'production_thermo describes the separate marked NPT run only.')
+            else:
+                result['warnings'].append('No unique, complete production thermo interval verified in solver.log')
     except (OSError, ValueError):
         result['errors'].append('exact solver.log unavailable, unsafe or exceeds read bound')
     result['ok'] = not result['errors']

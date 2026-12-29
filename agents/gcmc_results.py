@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from .workload_budget import _owned_fd
+from .workload_budget import _owned_fd, recall_observations
 
 TOOLS=frozenset({'run_gcmc_isotherm','run_gcmc_batch'})
 
@@ -94,7 +94,8 @@ def _geometry_expected(root,directory,tool,arguments,receipt,gas,budget):
     if stage_path not in permitted:raise ValueError('native staged CIF path differs from the actual adapter case')
     _,fact=_read(root,stage_path,budget)
     expected_sha=proof.get('source_sha256');expected_size=proof['source']['size']
-    if tool=='run_gcmc_isotherm':
+    # Legacy batch cases may retain raw CIFs. New cases can differ only by RASPA tag aliases.
+    if tool=='run_gcmc_isotherm' or staged.get('sha256')!=expected_sha:
         from .raspa_assets import _read as read_cif
         from .raspa_cif_normalization import normalize_raspa_cif_bytes
         original,source_fact=read_cif(source);budget['bytes']+=len(original)
@@ -215,14 +216,14 @@ def _cases(root,tool,args):
     return [(root/str(gas)/(str(temperature)+'K')/path.stem,gas,pressure) for gas in gases for path in files]
 
 
-def _input_matches(text,args,gas,pressure,framework=None):
+def _input_matches(text,args,gas,pressure,framework=None,*,tool='run_gcmc_isotherm'):
     from .slurm import _gas_preset
     preset=_gas_preset(gas)
     def field(name):
         values=re.findall(r'^\s*'+re.escape(name)+r'\s+([^\r\n#]+)',text,re.MULTILINE)
         if len(values)!=1:raise ValueError('native simulation.input lacks one '+name)
         return values[0].strip()
-    cycles=args.get('cycles',50000)
+    cycles=args.get('cycles',10000 if tool=='run_gcmc_batch' else 50000)
     for label,expected in [('NumberOfCycles',cycles),('NumberOfInitializationCycles',2*cycles),
             ('ExternalTemperature',args.get('temperature',298.0)),('ExternalPressure',pressure)]:
         value=float(field(label))
@@ -240,6 +241,100 @@ def _input_matches(text,args,gas,pressure,framework=None):
         'pressure_Pa':pressure,'gas':gas,'input_matches_contract':True}
 
 
+def _recall_native_outputs(root, directories):
+    """Break compute-node write leases in parallel across all native files."""
+    paths = []
+    for directory in directories:
+        paths.append(directory / 'simulation.input')
+        output = directory / 'Output' / 'System_0'
+        try:
+            fd = _owned_fd(root, output, directory=True, probe=True)
+            try:
+                with os.scandir(fd) as entries:
+                    for index, entry in enumerate(entries):
+                        if index >= 4096:
+                            break
+                        if entry.name.endswith('.data'):
+                            paths.append(output / entry.name)
+                            break
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            pass  # Full inventory below retains the per-case diagnostic.
+    recall_observations(root, paths)
+
+
+def validate_gcmc_directory(work_dir):
+    """Check native outputs present on disk, without claiming DAG coverage."""
+    from .adsorption_summary import _entries, _field, _native_case_paths
+    from .slurm import GAS_PRESETS, permits_uncharged_framework
+
+    root = Path(os.path.abspath(work_dir))
+    issues, warnings, cases = [], [], []
+    budget = {'bytes': 0, 'max_bytes': 256 * 1024**2}
+    try:
+        if root.resolve(strict=True) != root:
+            raise ValueError('GCMC result root contains a symlink')
+        directories = _entries(root, root, True)
+        cases = [d for d in directories if d.name.startswith('P_')]
+        if not cases and (root / 'simulation.input').is_file():
+            cases = [root]
+        if not cases:
+            for gas in directories:
+                if not any(gas.name.lower() == g.lower() for g in GAS_PRESETS):
+                    continue
+                for temperature in _entries(root, gas, True):
+                    if not temperature.name.endswith('K'):
+                        raise ValueError('invalid batch temperature directory')
+                    cases.extend(_entries(root, temperature, True))
+                    if len(cases) > 512:
+                        raise GCMCInspectionLimit('too many native cases')
+        if not 1 <= len(cases) <= 512:
+            raise ValueError('expected 1 to 512 native pressure or batch cases')
+        _recall_native_outputs(root, cases)
+    except (OSError, ValueError) as error:
+        issues.append(str(error))
+        cases = []
+    for case in cases:
+        label = str(case.relative_to(root))
+        try:
+            native_input, native_data = _native_case_paths(root, case)
+            text, fact = _read(root, native_input, budget, limit=1024**2)
+            if fact['size'] > 1024**2:
+                raise ValueError('oversized simulation.input')
+            framework = _field(text, 'FrameworkName')
+            if Path(framework).name != framework:
+                raise ValueError('invalid framework name')
+            cif, _ = _read(root, native_input.parent / (framework + '.cif'), budget, limit=8*1024**2)
+            mode = _field(text, 'UseChargesFromCIFFile').lower()
+            if mode not in ('yes', 'no'):
+                raise ValueError('invalid UseChargesFromCIFFile')
+            molecules = re.findall(r'^\s*Component\s+0\s+MoleculeName\s+(\S+)', text, re.M)
+            guest = next((gas for gas, preset in GAS_PRESETS.items()
+                          if molecules == [preset['molecule_name']]), None)
+            neutral = mode == 'no' and guest and permits_uncharged_framework(
+                guest, _field(text, 'Forcefield'), _field(text, 'MoleculeDefinition'))
+            if not neutral and not re.search(r'^[ \t]*_atom_site_charge\b', cif, re.M | re.I):
+                raise ValueError('required framework charges missing')
+            data, _ = _read(root, native_data, budget)
+            lowered = data.lower()
+            if not any(m in lowered for m in ('simulation finished', 'simulation completed', 'normal termination')):
+                raise ValueError('no completion marker in native output')
+            if (not neutral and 'charge definition not found' in lowered) or any(
+                    m in lowered for m in ('simulation failed', 'fatal error', 'convergence error')):
+                raise ValueError('native result records failure or missing charge definitions')
+            values = re.findall(r'Average loading absolute\s+\[mol/kg framework\]\s+(\S+)', data, re.I)
+            if len(values) != 1 or not math.isfinite(float(values[0])) or float(values[0]) < 0:
+                raise ValueError('a single finite nonnegative absolute mol/kg loading is required')
+            if float(values[0]) == 0:
+                warnings.append(f'{label}: zero loading; check sampling and pressure')
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            issues.append(f'{label}: {error}')
+    return {'status': 'failed' if issues else 'success', 'issues': issues, 'warnings': warnings,
+            'total_pressure_points': len(cases), 'validation_passed': bool(cases) and not issues,
+            'scope': 'observed_native_cases', 'statistical_convergence_established': False}
+
+
 def inspect_gcmc_results(root,tool,arguments,*,max_bytes=256*1024*1024,native_receipt=None):
     root=Path(os.path.abspath(root));results=[];budget={'bytes':0,'max_bytes':max_bytes};errors=[];integrity_errors=[]
     try:
@@ -247,6 +342,7 @@ def inspect_gcmc_results(root,tool,arguments,*,max_bytes=256*1024*1024,native_re
         if root.resolve(strict=True)!=root:raise ValueError('native result root contains a symlink')
         guard=_owned_fd(root,root,directory=True);os.close(guard)
         cases=_cases(root,tool,arguments)
+        _recall_native_outputs(root, (directory for directory, _, _ in cases))
         for directory,gas,pressure in cases:
             item={'case_dir':str(directory),'ok':False};stage='output_inventory'
             try:
@@ -267,7 +363,7 @@ def inspect_gcmc_results(root,tool,arguments,*,max_bytes=256*1024*1024,native_re
                 text,input_fact=_read(root,directory/'simulation.input',budget,limit=1024*1024)
                 if input_fact['size']>1024*1024:raise ValueError('simulation.input exceeds bounded text format')
                 framework=Path(arguments['cif']).stem if tool=='run_gcmc_isotherm' and arguments.get('cif') else directory.name if tool=='run_gcmc_batch' else None
-                item.update(_input_matches(text,arguments,gas,pressure,framework))
+                item.update(_input_matches(text,arguments,gas,pressure,framework,tool=tool))
                 input_text=text;stage='native_output'
                 text,data_fact=_read(root,directory/'Output/System_0'/names[0],budget,scan_blocks=True)
                 geometry_expected=geometry_proof=geometry_error=None

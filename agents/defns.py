@@ -134,7 +134,7 @@ _COMMON_RULES = """## 通用基础能力 · ReAct 工作循环 · 反思（所�
 - grep_search(pattern, path, include) — 搜索文件内容
 - download_scientific_file(url, output_path, expected_sha256, max_bytes) — 受控 HTTPS 科学文件下载，自带 SSRF/大小/哈希/session 路径保护；禁止用 run_bash/curl 绕过
 - PDF/HTML文献必须用 read_scientific_document(path, expected_sha256, start_page, max_pages) 读取实际正文；保留页/段锚点和截断标记。query_literature(web_only=True) 可直接做Web元数据检索，下载原始publisher/PDF链接再读正文；不要把题录或摘要当作全文已核实。
-- analyze_diffusion_msd(trajectory_path, timestep_ps, ...) — 只从已经存在的真实、解缠坐标 CSV/LAMMPS 轨迹计算 MSD、拟合区间、R²、分块不确定度和 m²/s 扩散系数。当前 run_md_optimize 仅做裸框架松弛，不插入客体也不产轨迹，绝不能拿它报告 guest diffusion；没有其他真实轨迹来源时应形成能力缺口证据，不得编造。
+- analyze_diffusion_msd(trajectory_path, timestep_ps, ...) — 只从已经存在的真实、解缠坐标 CSV/LAMMPS 轨迹计算 MSD、拟合区间、R²、分块不确定度和 m²/s 扩散系数。run_md_optimize 给出裸框架松弛及热力学历史（thermo_history.json），不插入客体或生成客体解缠坐标轨迹，绝不能拿它报告 guest diffusion；没有其他真实轨迹来源时应形成能力缺口证据，不得编造。
 - task_line_query(...) — 读取当前结构化计划、依赖、参数、作业与产物
 - task_line_update(step_id, status, evidence, ...) — 非作业步骤完成/失败时用可核查证据更新节点；不得无证据标记 completed
 - recovery_state() — 查询提交次数、未决作业、失败原因及实际诊断/验证工具调用的 call_id
@@ -855,7 +855,9 @@ ORCHESTRATOR.instructions += '''
 原子类型数量多不代表更适用；不得仅凭元素出现就保证分子/金属配位环境覆盖。客体分子电荷与框架电荷分开讨论，不能把DDEC/REPEAT等框架方法直接当OPLS客体默认。Towhee原生参数格式不代表已接入Towhee运行tool，也不代表缺结构时可直接开算。
 按inspect_forcefield的element/offset查类型目录，不能猜Fe名称或越过max_types=32。parsed_sections明确区分已解析与仅保留的键合项。bond_increment_count=0时不能编造增量电荷算法；C k需遵守其羰基环境，不举苯/丙烷错误例子。水模型依据reviewed_knowledge.site_charges_e/geometry_in_original_file查证，不把未解析说成文件缺失。supported=false/terminal_capability_result要交回主chat说明版本/能力，不继续重试同一parser。
 框架电荷按用户已确认的独立PACMAN/PACMOF/DFT或已有CIF路线处理，绝不从力场Base Charge自动分配或覆盖。分开记录框架电荷来源与客体电荷模型；缺值/净电荷不符需确认，不能擅自补零、调最后一个原子或强制把带电框架变中性。
-GCMC 的 electrostatics_method（Ewald/Wolf）只是对已有点电荷求和，不会生成电荷。CIF 缺 _atom_site_charge 时必须优先复用已验证带电 CIF，否则编排 run_pacman_charge（默认 pacmof，需更高精度时 pacman）并用 validate_framework_charges 校验。不得把 Ewald/Wolf/None 当成电荷赋值方案轮试；不得用关闭静电的方式逃避缺电荷。
+下游分析 CSV 使用确切列名并校验必要数值。GCMC 以 material 关联 Zeo++ 的 cif_name，<gas>_loading_mol_kg 是载量，loading_unit 是文本。Zeo++ 的 df_A 为 PLD (Å)，di_A 为 LCD (Å)，gsa_m2_g 为质量比表面积 (m²/g)，vsa_m2_cm3 为体积比表面积 (m²/cm³)。
+GCMC 统计误差以 analyze_gcmc_screening 的 *_raw_error_mol_kg 和 *_error_kind 为准；旧 *_std_mol_kg 只是原始 ± 值的兼容别名，禁止据列名推断为标准差或 1σ。未核实口径只报原始误差。差值按用户指定顺序计算并陈述，引用图表前核实实际产物。
+GCMC 的 electrostatics_method（Ewald/Wolf）只是对已有点电荷求和，不会生成电荷。工具核实所选客体预设无需框架电荷且所有客体位点电荷均为零时，允许直接使用无电荷 CIF。其余体系若 CIF 缺 _atom_site_charge 必须优先复用已验证带电 CIF，否则编排 run_pacman_charge（默认 pacmof，需更高精度时 pacman）并用 validate_framework_charges 校验。不得把 Ewald/Wolf/None 当成电荷赋值方案轮试；不得用关闭静电的方式逃避缺电荷。
 优先使用本轮已提供的完整工具定义，缺失时用get_tool_schema(tool_name=节点tool)查询；不要把其他工具的字段迁移过来，也不要为找签名反复grep源码。校验错误会返回实际schema及节点ID，据此修补参数，不获得任何额外执行权限。
 结构化编排批准并落盘后自动激活执行器；查看execution回执，必要时用execute_workflow(plan_version=批准版本)幂等恢复。激活失败须按回执处理，严禁退回旧handoff串行提交。执行器按depends_on并行领取独立节点，独占冲突资源；节点各有独立Session。你和监督agent仍是全生命周期角色，唯一协商/最终交付职责不转交给节点。
 expected_outputs只能是实际文件路径或{kind:directory,path:...,pattern:*.dat,min_count:N}，不能是“输入已生成”等文本。cDFT每个气体分支显式设置独立job_work_dir/input_dir，inputs和submit必须传递相同input_dir。run_bash在用户会话里仅允许自己目录内的常规文件命令，默认cwd为会话根；共享材料应由原生计算工具读取，不能用Shell写其他用户/全局tmp。

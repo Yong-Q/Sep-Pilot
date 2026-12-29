@@ -221,7 +221,8 @@ def native_progress_receipt(event, runtime):
     # Keep worker completion, failure and final scientific review independent.
     local = (kind in {"workflow_started", "plan_patch_applied"} and nodes
              and not payload.get("error") and not payload.get("failure_recovery")
-             and any(n.get("contract", {}).get("tool") == "compare_paired_metrics" for n in nodes.values())
+             and any(n.get("contract", {}).get("tool") in {"compare_paired_metrics", "run_analysis_sandbox"}
+                     for n in nodes.values())
              and all(n.get("contract", {}).get("tool") in {
                  "run_analysis_sandbox", "compare_paired_metrics", "read_file", "read_scientific_document"}
                  and n.get("status") in {"running", "pending", "succeeded"} for n in nodes.values())

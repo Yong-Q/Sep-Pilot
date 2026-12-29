@@ -76,7 +76,7 @@ SKILLS = {
         'run_pacman_charge validate_framework_charges', 'Validate the charged CIFs and expected cell charge before dependent simulations. Do not replace an explicit charge source with a force field.'),
     'cdft': _skill('cDFT|经典流体吸附|经典密度泛函|classical density functional',
         'run_cdft analyze_cdft_screening prepare_cdft_partial_recovery',
-        'Classical fluid density is distinct from electronic DFT. Preserve the pressure or density basis. Keep converged rows and flag failures. Only retry unresolved materials under the approved method.'),
+        'Classical fluid density is distinct from electronic DFT. Preserve the pressure or density basis. For pipeline, omit expected_outputs or declare one final results.csv file. The runtime collects it and binds downstream readers to the verified job directory. Interpret the legacy MOF column as a material ID. Check native minimization_trace before claiming monotonicity. Keep converged rows and flag failures. Only retry unresolved materials under the approved method.'),
     'pore-analysis': _skill('Zeo++|zeopp|PLD|LCD|比表面积|孔径|孔隙率|孔体积|空隙率|pore volume|void fraction|pore size',
         'run_pore_analysis inspect_runtime', 'Zeo++ -res returns LCD (Di) and PLD (Df) together in one run per CIF. Select requested columns per material for delivery. Keep the probe radius separate and report sampling settings and units. Check the configured executable before submission.'),
     'material-props': _skill('结构特征|元素组成|特征提取|material features|extract features|元素比例',
@@ -85,7 +85,11 @@ SKILLS = {
         'calc_binding_energy', 'State the energy convention, guest identity and reference configuration. A binding estimate cannot substitute for an isotherm.'),
     'md-optimize': _skill('MD|LAMMPS|分子动力学|退火|几何优化|molecular dynamics|MSD|均方位移',
         'run_md_optimize analyze_diffusion_msd inspect_runtime',
-        'Check configured LAMMPS and MPI, force field and ensembles. Keep minimization and production separate. Infer diffusivity only from a suitable trajectory and time interval.'),
+        'Check configured LAMMPS and MPI, force field and ensembles. Use the DAG for submission. '
+        'The resource agent applies authenticated Slurm constraints separately and sets MPI ranks from allocated CPUs. '
+        'Keep scheduler settings out of run_md_optimize arguments. Inspect the allocation receipt rather than backend code. '
+        'Read the production block of thermo_history.json separately from minimization and final run 0. '
+        'Thermo samples are not integration counts or unwrapped coordinates for guest MSD.'),
     'xtb-optimize': _skill('xTB|GFN1|GFN2|半经验优化', 'run_xtb_optimize inspect_runtime',
         'Verify the input molecule, total charge, GFN level, fresh output path and final geometry.'),
     'guest-forcefield': _skill('客体力场|力场参数|guest force field|guest forcefield|OPLS|UFF|LigParGen',
@@ -113,7 +117,11 @@ SKILLS = {
         'ml_template_plan ml_active_learning_plan ml_train ml_predict ml_active_learning ml_inspect_result ml_append_labels',
         'Establish label and feature provenance. Separate acquisition, actual label collection and retraining. Keep held-out evaluation independent.'),
     'sandbox-analysis': _skill('沙盒|自定义分析|sandbox|自定义处理|数据转换|转换成csv|转换为csv|复用脚本|reuse script|CSV|导出数据|自定义指标',
-        'run_analysis_sandbox', 'Use a native function for the scientific step. For extra calculations or columns pass the upstream output in input_files[].path using {step_id.output_dir}/filename. Read the declared /inputs/<input_id>.<suffix> and write fresh /output files. Validate before handoff. Rebind and review any prior script.'),
+        'run_analysis_sandbox', 'For each requested statistic trace the expression, units, denominator and filtering order. '
+        'Disclose ambiguous definitions and include alternatives under distinct labels. Verify exported metrics independently. '
+        'Check CSV column names exactly before declaring units. A Python deliverable should be imported and exercised on a second input in isolation. '
+        'For online discovery use official package metadata or API documentation and store a URL, HTTP status and installed version. '
+        'Use a native function for the scientific step. For extra calculations or columns pass the upstream output in input_files[].path using {step_id.output_dir}/filename. Read the declared /inputs/<input_id>.<suffix> and write fresh /output files. Validate before handoff. Rebind and review any prior script.'),
     'workflow-recovery': _skill('失败|重试|修复|卡住|报错|恢复任务|断点续跑|failed|retry|recover|stalled',
         'inspect_runtime diagnose_job recovery_state repair_workflow_runtime_inputs requeue_local_preparation',
         'Distinguish preflight, submitted job, output validation and delivery failures. Inspect the current failed call, preserve valid branches and verify a relevant change before requesting a bounded retry.'),

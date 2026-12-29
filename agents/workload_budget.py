@@ -25,20 +25,20 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def open_observation(path, flags, *, dir_fd=None):
+def open_observation(path, flags, *, dir_fd=None, probe=False):
     """Bound transient shared-file lease conflicts without following links."""
     import time
-    for wait in (0, .04, .10, .25, .5, 1, 2):
+    for wait in ((0,) if probe else (0, .04, .10, .25, .5, 1, 2)):
         if wait:
             time.sleep(wait)
         try:
             return os.open(path, flags, dir_fd=dir_fd)
         except BlockingIOError:
-            if wait == 2:
+            if probe or wait == 2:
                 raise
 
 
-def _owned_fd(root, path, directory=False):
+def _owned_fd(root, path, directory=False, *, probe=False):
     root, path = Path(root), Path(path)
     if not root.is_absolute() or not path.is_absolute() or '..' in path.parts or root.is_symlink():
         raise ValueError('owned absolute paths required')
@@ -49,12 +49,44 @@ def _owned_fd(root, path, directory=False):
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             if index < len(relative.parts)-1 or directory:
                 flags |= os.O_DIRECTORY
-            child = open_observation(part, flags, dir_fd=fd)
+            child = open_observation(part, flags, dir_fd=fd, probe=probe)
             os.close(fd); fd = child
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+def recall_observations(root, paths, *, timeout=48):
+    """Request shared-file lease recall together, before reading any case.
+
+    On an NFS server the local nonblocking read open can return EAGAIN until
+    a remote writer releases its delegation (Linux lease break is often 45s).
+    Probe all paths without sleeping first. Retry only conflicts, sharing one
+    deadline. Nothing read here is evidence; callers reopen and attest bytes.
+    """
+    import time
+    pending = set(paths)
+    deadline = time.monotonic() + timeout
+    delay = .04
+    while pending:
+        busy = set()
+        for path in pending:
+            try:
+                os.close(_owned_fd(root, path, probe=True))
+            except BlockingIOError:
+                busy.add(path)
+            except (OSError, ValueError):
+                # The actual reader classifies missing or unsafe paths.
+                pass
+        if not busy:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BlockingIOError(f'{len(busy)} shared file(s) still busy after lease recall')
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 1.)
+        pending = busy
 
 
 def _fact(fd, name):
