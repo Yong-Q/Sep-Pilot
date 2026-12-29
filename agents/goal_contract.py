@@ -510,9 +510,64 @@ def _capability_only(text):
     return bool(clauses) and all(_CAPABILITY_QUESTION.search(clause) for clause in clauses)
 
 
+_TEMPERATURE = r'[+\-\u2212]?\d+(?:\.\d+)?\s*(?:[kK](?![a-zA-Z])|°\s*[cC](?![a-zA-Z])|℃|摄氏度)'
+_PRESSURE = r'\d+(?:\.\d+)?\s*(?:bar|kPa|MPa|Pa|atm)(?![a-zA-Z])'
+# Remove *only* quantities attributed to a mistaken record. Do not discard
+# quoted targets in general, or the corrected values following that record.
+_MISREPORTED = re.compile(
+    r'(?:误(?:记|写|报|标|录)(?:为|成|了)?|错(?:写|记|报)(?:为|成|了)?|'
+    r'(?:有人|同事|他人|别人|部门)[^。；;，,\n]{0,36}(?:记为|写成|写为|改记为)(?:了)?|'
+    r'\b(?:mistakenly|incorrectly|wrongly)\s+(?:recorded|reported|listed|wrote|noted|entered)(?:\s+(?:it\s+)?as)?)'
+    rf'\s*[：:「“"]?\s*(?:{_TEMPERATURE}|{_PRESSURE})'
+    rf'(?:\s*(?:[、,，/]|和|及|and)\s*(?:{_TEMPERATURE}|{_PRESSURE}))*', re.I)
+_TEMPERATURE_VALUE = re.compile(
+    r'(?<![0-9_.])([+\-\u2212]?\d+(?:\.\d+)?)\s*([kK](?![a-zA-Z])|°\s*[cC](?![a-zA-Z])|℃|摄氏度)')
+_STATISTICAL_TEMPERATURE = re.compile(
+    r'(?:温差|差(?:的)?绝对值|绝对误差|温度偏差|温度阈值|容许误差|'
+    r'\b(?:absolute (?:difference|error)|temperature (?:threshold|difference)|tolerance))'
+    r'\s*(?:在|为|小于|大于|低于|高于|不超过|within|of|is|[<>≤≥=])?\s*$|'
+    r'(?:温度|样本|记录|采样点)\s*(?:严格)?(?:低于|高于|小于|大于|不超过|[<>≤≥])\s*$', re.I)
+
+
+def _temperature_targets(source):
+    values = []
+    for match in _TEMPERATURE_VALUE.finditer(source):
+        if _STATISTICAL_TEMPERATURE.search(source[max(0, match.start()-48):match.start()]):
+            continue
+        value = float(match[1].replace('−', '-'))
+        if value < 0 and re.search(r'(?:K|℃|°C|摄氏度)\s*$', source[:match.start()], re.I):
+            value = -value  # hyphen between two explicit temperatures
+        if match[2].lower() != 'k':
+            value = round(value + 273.15, 12)
+        values.append(value)
+    return values
+
+
+def _absolute_pressure_bar(source, *, revision=False):
+    """Normalize a single explicit absolute pressure, or a revision to it."""
+    from .unit_contract import convert_physical_units
+
+    units = {'pa': 'Pa', 'kpa': 'kPa', 'mpa': 'MPa', 'bar': 'bar', 'atm': 'atm'}
+    pressures = set()
+    explicit = revision
+    for m in re.finditer(r'(?<![a-zA-Z0-9_.+-])(\d+(?:\.\d+)?)\s*(bar|kPa|MPa|Pa|atm)(?![a-zA-Z])',
+                         source, re.I):
+        explicit |= bool(re.match(r'\s*(?:绝压|绝对压力|\babsolute\b)', source[m.end():], re.I)
+                         or re.search(r'(?:绝压|绝对压力|\babsolute pressure)\s*(?:为|是|is|[:：=])?\s*$',
+                                      source[:m.start()], re.I))
+        try:
+            value = convert_physical_units(float(m[1]), 'pressure', units[m[2].lower()], 'bar')['value']
+        except (OSError, ValueError, KeyError):
+            return None
+        pressures.add(value)
+    if explicit and len(pressures) == 1:
+        return pressures.pop()
+    return None
+
+
 def _target_conditions(text):
     """Keep requested physical conditions separate from questions about capabilities."""
-    clauses = re.split(r'([，,。；;！？!?\n])', text)
+    clauses = re.split(r'([，,。；;！？!?\n])', _MISREPORTED.sub(' ', text))
     for index, clause in enumerate(clauses):
         question = _CAPABILITY_QUESTION.search(clause)
         if question and not re.search(r'目标|要求|必须|指定|直接执行|并执行|\b(?:target|required|execute)\b', clause, re.I):
@@ -531,9 +586,9 @@ def extract_parameters(text: str) -> Dict[str, Any]:
     # additional target. Leave unrelated temperatures and ordinary ranges
     # untouched: they may represent a genuine multi-temperature request.
     replacement = re.compile(
-        r"(?:从\s*|\bfrom\s+)(\d+(?:\.\d+)?\s*[kK](?![a-zA-Z]))"
+        rf"(?:从\s*|\bfrom\s+)({_TEMPERATURE})"
         r"\s*(?:改为|改成|调整为|变为|替换为|\bto\b)\s*"
-        r"(\d+(?:\.\d+)?\s*[kK](?![a-zA-Z]))", re.IGNORECASE,
+        rf"({_TEMPERATURE})", re.IGNORECASE,
     )
     def discard_old_temperature(match):
         prefix = re.split(r"[，,。；;\n]", raw[:match.start()])[-1]
@@ -541,7 +596,7 @@ def extract_parameters(text: str) -> Dict[str, Any]:
             return " "
         return match.group(2)
     temperature_source = _target_conditions(replacement.sub(discard_old_temperature, raw))
-    temps = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*[kK](?![a-zA-Z])", temperature_source)]
+    temps = _temperature_targets(temperature_source)
     if temps:
         out["temperature_K"] = temps[0] if len(temps) == 1 else temps
     condition_text = _target_conditions(low)
@@ -558,6 +613,10 @@ def extract_parameters(text: str) -> Dict[str, Any]:
             value, unit = explicit[0]
             out["pressure_range"] = [float(value), float(value)]
             out["pressure_unit"] = unit
+    if pressure is None and re.search(r'绝压|绝对压力|\babsolute\b', low):
+        absolute = _absolute_pressure_bar(condition_text)
+        if absolute is not None and extract_method(raw) == 'GCMC':
+            out['absolute_pressure_bar'] = absolute
     n_structures = re.search(r"(?:生成|构建|准备|共)\s*(\d+)\s*个", raw)
     if n_structures:
         out["n_structures"] = int(n_structures.group(1))
@@ -571,7 +630,7 @@ def extract_parameters(text: str) -> Dict[str, Any]:
         out["topologies"] = vals[:30]
     material = re.search(
         r"(u-?HOF|HOF|(?:Ni|Mg|Co|Cu|Fe|Zn|Mn|Cr|Al|Ti|Zr)-?MOF-?\d+|"
-        r"MOF-?\d+|COF-?\d+|Cu-?BTC|CuBTC|HKUST-?1|MFI|ZSM-?5|"
+        r"(?:IR)?MOF-?\d+|COF-?\d+|Cu-?BTC|CuBTC|HKUST-?1|MFI|ZSM-?5|"
         r"ZIF-?\d+|UiO-?\d+|MIL-?\d+)",
         raw,
         re.IGNORECASE,
@@ -775,6 +834,19 @@ class GoalContract:
                 del self.parameters['temperature_K']
                 changed = True
 
+        # Carry an explicit pressure revision even when the follow-up omits
+        # the original method. Never bind a range to the old single pressure.
+        if (self.method == 'GCMC' and 'absolute_pressure_bar' in self.parameters
+                and not re.search(r'不要|禁止|暂缓|[?？]|\b(?:not|never)\b', low)
+                and re.search(r'(?:绝压|绝对压力|压力)\s*(?:改为|改成|调整为|设为|更新为)|'
+                              r'\b(?:set|change|update)\s+(?:the\s+)?(?:absolute\s+)?pressure\s+to\b', low)):
+            if 'pressure_range' in new_parameters:
+                del self.parameters['absolute_pressure_bar']
+                changed = True
+            else:
+                updated = _absolute_pressure_bar(_target_conditions(low), revision=True)
+                if updated is not None:
+                    new_parameters['absolute_pressure_bar'] = updated
         if new_parameters:
             for key, value in new_parameters.items():
                 if self.parameters.get(key) != value:
@@ -951,6 +1023,17 @@ class GoalContract:
                     f"未经用户批准的方法切换 {expected_method} → {candidate_method}",
                     params,
                 )
+
+        absolute_bar = self.parameters.get('absolute_pressure_bar')
+        if science_tool == 'run_gcmc_batch' and absolute_bar is not None:
+            import math
+            try:
+                matches = math.isclose(float(science_args.get('pressure', 1.0)), absolute_bar,
+                                       rel_tol=1e-9, abs_tol=0)
+            except (ValueError, TypeError):
+                matches = False
+            if not matches:
+                return self._block(name, f'GCMC pressure must match the requested {absolute_bar:g} bar absolute', params)
 
         protected_temp = self.parameters.get("temperature_K")
         from .membrane import UNIMOF, checkpoint_conditions
