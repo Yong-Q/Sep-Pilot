@@ -131,10 +131,12 @@ def _workload_allocation(session, request, node, snapshot, proposed):
             break
     # Prefer useful concurrency; model placement is a tie-breaker, not a cap.
     from .node_inventory import accelerator_host
+    from .md_latency import penalty
     sized['candidates'].sort(key=lambda candidate: (
         -candidate['cpus'], accelerator_host(snapshot, candidate['nodelist']),
         candidate['nodelist'] not in names(arguments.get('nodelist') or proposed.get('nodelist')),
         candidate['partition'] not in names(arguments.get('partition') or proposed.get('partition')),
+        penalty(snapshot, facts['tool'], candidate['nodelist']),
         candidate['nodelist'], candidate['partition']))
     sized['partition_evidence_verified'] = fresh
     if sized['status'] == 'ready' and not sized['candidates']:

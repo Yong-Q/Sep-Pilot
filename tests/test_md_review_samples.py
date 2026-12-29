@@ -137,6 +137,7 @@ def test_requested_resources_remain_distinct_from_observed_stages(tmp_path, monk
                 production_steps=8, cif_path=str(tmp_path/'X.cif'), n_procs=2)
     node['contract']['arguments']=dict(params)
     adapter=dict(success=True, work_dir=str(work),stage_budget_completed=True,cif_name='X',
+                 stage_seconds={'solver': 1.5, 'interface': 28, 'conversion': -1, 'test': 2},
                  actual_steps=dict(warmup=0,equilibration=0,production=8,total=8))
     if mutation=='script':node['result']['script']=str(tmp_path/'other.sh')
     if mutation=='settings':params['temperature']=301
@@ -165,6 +166,7 @@ python /worker/md_runtime.py --publish-result --parameters """ + shlex.quote(jso
         assert result['submitted_resources']['memory_mb']==4096
         assert result['submitted_parameters']['cif_path']==params['cif_path']
         assert result['actual_steps']['equilibration']==0
+        assert result['adapter_stage_seconds'] == {'solver': 1.5, 'interface': 28}
     else:
         assert result['reported_node']=='node25'
         assert 'submitted_parameters' not in result

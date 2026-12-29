@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def _executable(value):
@@ -175,14 +176,19 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
             inherited = environment.get('LD_LIBRARY_PATH', '')
             environment['LD_LIBRARY_PATH'] = inherited + (':' if inherited else '') + library_path
         work.mkdir(parents=True, exist_ok=True)
+        result['stage_seconds'] = {}
+        started = time.monotonic()
         result['mpi_preflight'] = _mpi_preflight(mpi, environment)
+        result['stage_seconds']['mpi_preflight'] = time.monotonic() - started
         stage = work / 'interface'; stage.mkdir(exist_ok=True)
         native_dir = work / ('md_data' if mode == 'md' else 'opt_data'); native_dir.mkdir(exist_ok=True)
         log_dir = work / 'log'; log_dir.mkdir(exist_ok=True)
         def execute(argv, cwd, log):
+            started = time.monotonic()
             with log.open('x') as stream:
                 subprocess.run(argv, cwd=cwd, env=environment, stdout=stream,
                                stderr=subprocess.STDOUT, timeout=7200, check=True)
+            result['stage_seconds'][log.stem] = time.monotonic() - started
         execute([interface, f'--cutoff={cutoff}', '-ff', force_field, str(source)],
                 stage, work / 'interface.log')
         original = stage / ('in.' + source.stem)
@@ -253,6 +259,7 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
                 result['energy'] = float(energy[1])
         output = native
         if not skip_convert:
+            started = time.monotonic()
             from ase.io import read, write
             from ase.data import atomic_masses, chemical_symbols
             atoms = read(native, format='lammps-data', atom_style='full', units='real')
@@ -265,6 +272,7 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
             if output.exists():
                 raise FileExistsError('MD CIF output already exists')
             write(output, atoms)
+            result['stage_seconds']['conversion'] = time.monotonic() - started
         result.update(success=True, output_cif=str(output))
     except subprocess.CalledProcessError as exc:
         result.update(error=f'{type(exc).__name__}: {exc}', native_returncode=exc.returncode)

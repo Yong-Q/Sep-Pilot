@@ -175,7 +175,9 @@ def node_inventory(root, refresh=False, persist=False):
         if persist:
             from .state_io import write_checkpoint
             write_checkpoint(path, snapshot)
+    from .md_latency import slow_nodes
     snapshot = dict(snapshot)
+    snapshot['slow_md_interfaces'] = slow_nodes(root)
     snapshot['age_seconds'] = max(0, time.time() - snapshot.get('observed_at', 0))
     snapshot['stale'] = snapshot['age_seconds'] > load_policy(root)['max_age_seconds']
     snapshot['policy'] = load_policy(root)
@@ -230,13 +232,17 @@ def profiled_resources(snapshot, tool, cpus=None, nodelist='', partition='', mem
     choices = [node for node in choices if node['name'] not in profile.get('excluded_nodes', [])]
     preferences = list(dict.fromkeys(names(preferred_partition) + names(profile.get('partition_preference'))
                                     + sorted({p for node in choices for p in node.get('partitions', [])})))
+    policy_preferred = names(snapshot['policy'].get('preferred_nodes'))
     targets = []
     for part in preferences:
         if any(pin and part not in names(pin) for pin in
                (partition, profile.get('partition'), profile.get('allowed_partitions'))):
             continue
         matches = [node for node in choices if part in node.get('partitions', [])]
-        matches.sort(key=lambda node: node['name'] not in names(preferred_nodelist))
+        from .md_latency import penalty
+        matches.sort(key=lambda node: (node['name'] not in names(preferred_nodelist),
+                                       policy_preferred.index(node['name']) if node['name'] in policy_preferred else len(policy_preferred),
+                                       penalty(snapshot, tool, node['name'])))
         targets.extend((part, node) for node in matches)
     if not targets:
         return None

@@ -199,6 +199,15 @@ def md_delivery_context(root, node, facts):
         steps['total'] = sum(steps.values())
         if result['actual_steps'] != steps:
             return placement
+        durations = result.get('stage_seconds')
+        if isinstance(durations, dict):
+            from .md_latency import record
+            measured = {k: v for k, v in durations.items()
+                        if k in {'mpi_preflight', 'interface', 'solver', 'conversion'}
+                        and type(v) in (int, float) and 0 <= v <= 86400}
+            placement = dict(placement, adapter_stage_seconds=measured)
+            if root.parent.parent.name == 'runs':
+                record(root.parent.parent.parent, placement, measured)
         return dict(placement, submitted_resources=request,
                     submitted_parameters={k:params[k] for k in fields}, actual_steps=steps,
                     parameter_scope='Submitted adapter arguments and completed stage counts. '

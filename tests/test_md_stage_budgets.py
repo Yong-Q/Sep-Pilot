@@ -36,6 +36,8 @@ def run_fake(tmp_path,monkeypatch,**options):
 def test_explicit_short_stages_reach_native_input_without_hidden_warmup(tmp_path,monkeypatch):
     result,captured=run_fake(tmp_path,monkeypatch,warmup_steps=0,equilibration_steps=0,production_steps=20)
     assert result['success']
+    assert set(result['stage_seconds']) == {'mpi_preflight', 'interface', 'solver'}
+    assert all(v >= 0 for v in result['stage_seconds'].values())
     script=next(x for x in captured if isinstance(x,str))
     assert 'run 40000' not in script and 'run 20000' not in script
     assert result['stage_budgets']=={'warmup_steps':0,'equilibration_steps':0,'production_steps':20}
