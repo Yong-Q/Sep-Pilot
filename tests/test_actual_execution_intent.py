@@ -51,3 +51,25 @@ def test_direct_actual_mandate_is_supported(request_text):
 def test_no_new_authority_from_non_commands(request_text):
     assert not explicitly_authorizes_execution(request_text)
     assert not GoalContract.from_user_message(request_text).execution_authorized
+
+
+@pytest.mark.parametrize("text", [
+    "哪些数据能用？请实际用 Python 计算，交付选择性分析结果。",
+    "请实际使用Python3复算，再分析重算误差。",
+    "请帮我实际通过 R语言 计算，然后分析。",
+])
+def test_mediated_calculation(text):
+    assert explicitly_authorizes_execution(text)
+    assert GoalContract.from_user_message(text).execution_authorized
+
+
+@pytest.mark.parametrize("text", [
+    "请实际用 Python 计算前让我确认方案，然后分析。",
+    "请实际用 Python 计算的脚本怎么写？然后分析。",
+    "如果有数据，请实际使用 Python 计算，然后分析。",
+    "请实际用 Python 计算，先给计划。然后分析。",
+    "说明“请实际用 Python 计算，然后分析”的意思。",
+])
+def test_mediated_calculation_still_requires_user(text):
+    assert not explicitly_authorizes_execution(text)
+    assert not GoalContract.from_user_message(text).execution_authorized
