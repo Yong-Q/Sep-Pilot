@@ -141,3 +141,14 @@ def submission_evidence(root, node, facts):
     except (AttributeError, OSError, ValueError, KeyError, TypeError):
         pass
     return {'status': 'unverified'}
+
+
+def native_samples(work, native, attempt_id, count):
+    """Select stable evidence from the same native bytes that passed reconciliation."""
+    samples = []
+    for source in native['raw_sources']:
+        relative = str(Path(source['path']).relative_to(work))
+        samples.append(dict(path=relative, size=source['size'], sha256=source['sha256'],
+                            facts=dict(nonempty=source['size'] > 0, matched_pore_csv=True)))
+    samples.sort(key=lambda item: hashlib.sha256(f"{attempt_id}\0{item['path']}".encode()).digest())
+    return samples[:max(0, count)]

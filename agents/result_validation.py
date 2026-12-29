@@ -685,9 +685,21 @@ def build_validation_dossier(node: dict[str, Any], attempt_id: str, evidence_roo
     # The GCMC inspector already hashes each native case after a single
     # bounded lease recall. Do not block first on arbitrary Movie/VTK files.
     gcmc = (node.get('contract') or {}).get('tool') in {'run_gcmc_batch', 'run_gcmc_isotherm'}
-    samples = [] if gcmc else _samples(root, inventory, attempt_id, limits.sample_count)
+    pore = ((node.get('contract') or {}).get('tool') == 'run_pore_analysis'
+            and bool((node.get('result') or {}).get('n_mofs')))
+    samples = [] if gcmc or pore else _samples(root, inventory, attempt_id, limits.sample_count)
     profile = _profile_results(node, root, inventory, samples, limits, owned_root=Path(evidence_root).parent)
     diagnostic_inventory = inventory
+    if pore:
+        from .pore_facts import native_samples
+        native = profile['method_facts'].get('pore_native') or {}
+        if profile['verdict'] == 'pass' and native.get('raw_sources'):
+            # The inspected rows already bind every raw output. Do not start
+            # serial lease waits on unrelated CIFs or scheduler diagnostics.
+            samples = native_samples(root, native, attempt_id, limits.sample_count)
+            diagnostic_inventory = {'files': []}
+        else:
+            samples = _samples(root, inventory, attempt_id, limits.sample_count)
     if gcmc:
         from .gcmc_results import native_samples
         native = profile['method_facts']['gcmc_native']

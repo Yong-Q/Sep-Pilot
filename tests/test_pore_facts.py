@@ -123,3 +123,27 @@ def test_transient_pore_read_is_not_an_immutable_failure(tmp_path, monkeypatch):
     with pytest.raises(BlockingIOError):
         result_validation._profile_results(node, tmp_path, {}, [], result_validation.ValidationLimits(),
                                            owned_root=tmp_path)
+
+
+def test_clean_pore_samples_exclude_unrelated_files_and_keep_source_hashes(tmp_path, monkeypatch):
+    from agents import result_validation
+    from agents.pore_facts import native_samples
+    work = tmp_path / 'attempt'
+    raw = work / 'output' / 'A'
+    raw.mkdir(parents=True)
+    (raw / 'A.res').write_text('A.res 12 8 10')
+    (raw / 'A.cif').write_text('unrelated file')
+    table = tmp_path / 'table.csv'
+    table.write_text('cif_name,di_A,df_A,dif_A\nA,12,8,10\n')
+    args = dict(output_csv=str(table), properties='diameters')
+    node = dict(contract=dict(tool='run_pore_analysis', arguments=args),
+                result=dict(args, work_dir=str(work), n_mofs=1))
+    monkeypatch.setattr(result_validation, '_samples', lambda *a: pytest.fail('unnecessary resampling'))
+    result = result_validation.build_validation_dossier(node, 'attempt', tmp_path / 'evidence')
+    assert result['verdict'] == 'pass'
+    native = result['method_facts']['pore_native']
+    assert result['samples'] == native_samples(work, native, 'attempt', 1)
+    assert result['samples'][0]['sha256'] == native['raw_sources'][0]['sha256']
+    assert result['samples'][0]['path'] == 'output/A/A.res'
+    assert native_samples(work, native, 'attempt', 0) == []
+    assert result['inventory']['file_count'] == 2
