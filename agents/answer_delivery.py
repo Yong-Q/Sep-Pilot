@@ -385,6 +385,12 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
                 == covered[event['event_id']]):
         return {'event_id': event['event_id'], 'plan_version': runtime['plan_version']}
     if event.get('kind') == 'supervisor_review':
+        from .export_completion import delivered_export_notice
+        try:
+            if delivered_export_notice(event, runtime, delivery):
+                return {'event_id': event['event_id'], 'plan_version': runtime['plan_version']}
+        except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+            pass
         return None
     for binding in delivery.get('native_bindings') or []:
         node=runtime.get('nodes',{}).get(binding.get('step_id'),{})

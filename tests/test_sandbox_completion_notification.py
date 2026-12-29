@@ -114,3 +114,50 @@ def test_verified_report_covers_only_exact_queued_notices(finished):
         assert not _match(changed, state, delivery)
     assert not _match(event, dict(state, user_paused=True), delivery)
     assert not _match(waiting, dict(state, plan_version=state['plan_version'] + 1), delivery)
+
+
+@pytest.mark.parametrize("finished", ["clean"], indirect=True)
+def test_only_exact_completed_export_reminders_can_be_acknowledged(finished):
+    root, state = finished
+    event, delivered = _delivery(root, state)
+    producer = state['nodes']['summarize']
+    decision = dict(next_action='verified_complete',
+                    evidence_refs=[event['event_id'], producer['result_ref']['call_id']],
+                    suggested_changes=[dict(step_id='summarize', action='deliver final results')],
+                    authoritative_facts=dict(jobs=[], active_runtime_nodes=[], failed_recovery_keys=[],
+                                             unresolved_recovery_keys=[], runtime_status='completed'))
+    reminder = dict(kind='supervisor_review', main_chat='pending', supervisor='delivered',
+                    event_id=event['event_id']+':review', supervisor_receipt=decision,
+                    payload=dict(event['payload'], parent_event_id=event['event_id'],
+                                 workflow_id=state['conv_id'],supervisor_decision=decision))
+    assert not _match(reminder, state, delivered)
+    producer['result']['table_checks'] = [{'ok': True}]
+    # Only exercise notice classification here. The sandbox digest itself
+    # is verified in the preceding positive and mutation tests.
+    from agents.export_completion import delivered_export_notice
+    from unittest.mock import patch
+    producer['contract']['depends_on'] = ['calc']
+    state['nodes']['calc'] = dict(status='succeeded', token='native', attempt_id='a',
+        contract=dict(tool='run_pore_analysis'), job_ids=['43'], jobs_confirmed_terminal=True,
+        result_ref={'call_id':'calc-proof'}, validation_dossier=dict(verdict='pass',evidence_call_id='proof'))
+    delivered['native_bindings'].append(dict(step_id='calc', token='native', attempt_id='a',
+                                             job_ids=['43'], dossier_call_id='proof'))
+    decision['evidence_refs'].append('calc-proof')
+    decision['authoritative_facts']['jobs']=[dict(job_id='43',state='COMPLETED',terminal=True,failed=False)]
+    with patch('agents.answer_delivery._delivered_sandbox',return_value=True):
+        assert delivered_export_notice(reminder, state, delivered)
+        assert _match(reminder, state, delivered)
+        for mutation in ('pause','control','job','stale','failure','review','action','target','input','owner'):
+            changed, current, receipt = copy.deepcopy((reminder, state, delivered))
+            item = changed['supervisor_receipt']
+            if mutation == 'pause':current['user_paused']=True
+            if mutation == 'control':changed['payload']['requires_user']=True
+            if mutation == 'job':item['authoritative_facts']['jobs'][0]['job_id']='wrong'
+            if mutation == 'stale':changed['payload']['plan_version']+=1
+            if mutation == 'failure':item['authoritative_facts']['failed_recovery_keys']=['x']
+            if mutation == 'review':item['scientific_review']={'passed':False}
+            if mutation == 'action':item['next_action']='repair'
+            if mutation == 'target':item['suggested_changes'][0]['step_id']='calc'
+            if mutation == 'input':current['nodes']['calc']['token']='other'
+            if mutation == 'owner':changed['payload']['workflow_id']='other'
+            assert not _match(changed,current,receipt),mutation
