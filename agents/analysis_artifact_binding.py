@@ -93,7 +93,15 @@ def resolve_analysis_input_bindings(root,state,consumer,arguments,registry,goal)
                 raise ValueError('sandbox producer receipt or ownership changed')
             checkpoint=checkpoint_call_witness(files,ref.get('checkpoint_path'),call,step_id=step,require_result_hash=True)
             expected=output_path(outputs[index],Path(args['output_dir']))
-            if not scalar and Path(arguments.get(target,'')).absolute()!=expected:raise ValueError('sandbox consumer parameter differs from its approved artifact')
+            if not scalar:
+                if consumer.get('tool') == 'run_analysis_sandbox' and target.startswith('input_files.'):
+                    from .workflow_input_contracts import sandbox_input_descriptor
+                    actual = sandbox_input_descriptor(arguments, target).get('path')
+                    matches = actual == str(expected)
+                else:
+                    matches = Path(arguments.get(target, '')).absolute() == expected
+                if not matches:
+                    raise ValueError('sandbox consumer parameter differs from its approved artifact')
             records=[item for item in result.get('artifacts',[]) if item.get('path')==str(expected)]
             if len(records)!=1 or records[0].get('scientific_acceptance') is not False:
                 raise ValueError('sandbox artifact is not uniquely bound to producer receipt')

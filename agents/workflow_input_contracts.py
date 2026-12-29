@@ -4,11 +4,24 @@ A collection root defines a hierarchy, not a single producer's child. More
 interfaces may declare this policy without changing any workflow/node identity.
 """
 from pathlib import Path
+import re
 
 
 CONTAINER_INPUTS = {
     'analyze_gcmc_screening': frozenset({'work_dir'}),
 }
+
+
+def sandbox_input_descriptor(arguments, target):
+    """Resolve only the declared path slot of a pre-existing input descriptor."""
+    match = re.fullmatch(r'input_files\.(0|[1-9][0-9]{0,5})\.path', target)
+    sources = arguments.get('input_files')
+    if not match or not isinstance(sources, list) or int(match[1]) >= len(sources):
+        raise ValueError('missing or invalid sandbox input slot')
+    source = sources[int(match[1])]
+    if not isinstance(source, dict) or target in arguments:
+        raise ValueError('ambiguous sandbox input slot')
+    return source
 
 
 def may_refine_to_child(tool, parameter):

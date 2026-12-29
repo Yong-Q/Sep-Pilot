@@ -601,6 +601,49 @@ def _artifact_candidate(producer_id, node, output_index, target, consumer_tool,
     return candidate
 
 
+def _bind_sandbox_file(node, step_id, target, binding, nodes, ancestors, root):
+    """Materialize a named file before applying ordinary sandbox and schema checks."""
+    from .workflow_input_contracts import sandbox_input_descriptor
+    from .workflow_patch import WorkflowContractError
+
+    arguments = node['arguments']
+    try:
+        slot = sandbox_input_descriptor(arguments, target)
+        if not isinstance(binding, dict) or set(binding) != {'step_id', 'output_index'}:
+            raise ValueError('expected step_id and output_index')
+        producer, index = binding['step_id'], binding['output_index']
+        if not isinstance(producer, str) or producer not in ancestors:
+            raise ValueError('source is not a dependency ancestor')
+        if nodes[producer].get('tool') == 'run_cdft' and producer not in node.get('depends_on', []):
+            raise ValueError('managed cDFT outputs require a direct sandbox dependency')
+        candidate = _artifact_candidate(producer, nodes[producer], index, target,
+                                        node['tool'], root, arguments)
+        if not candidate or candidate['kind'] != 'file' or candidate.get('issue'):
+            raise ValueError('expected one declared file output')
+        path = Path(candidate['path'])
+        for key in ancestors:
+            for position, _ in enumerate(nodes[key].get('expected_outputs', [])):
+                if key == producer and position == index:
+                    continue
+                other = _artifact_candidate(key, nodes[key], position, target, node['tool'], root, arguments)
+                if other and other['kind'] == 'file' and other['path'] == candidate['path']:
+                    raise ValueError('ambiguous file output across dependency ancestors')
+        if any(ch in str(path) for ch in '*?[') or path.is_dir():
+            raise ValueError('directories and patterns cannot be mounted as files')
+        suffix = {'csv': '.csv', 'json': '.json', 'png': '.png'}.get(slot.get('format'))
+        if suffix and path.suffix.lower() != suffix:
+            raise ValueError('file type does not match input format')
+        if 'path' in slot and slot['path'] != str(path):
+            raise ValueError('explicit sandbox path conflicts with the selected output')
+        slot['path'] = str(path)
+    except (ValueError, TypeError, KeyError, OSError, IndexError) as exc:
+        raise WorkflowContractError('invalid sandbox file binding', {
+            'step_id': step_id, 'parameter': target, 'contract_code': 'sandbox_file_binding',
+            'next_action': 'Bind input_files.<index>.path to a declared ancestor file. '
+                           'A literal path must match the selected output.',
+            'reason': str(exc)[:180]}) from exc
+
+
 def compile_dataflow_bindings(changes, registry, project_root, conversation_root,
                               existing_steps=()):
     """Resolve approved ancestor artifacts into concrete consumer path arguments."""
@@ -640,6 +683,13 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                     'step_id':step_id, 'executed':False, 'contract_code':'paired_units',
                     'next_action':'Check source headers and normalize values upstream before comparing. '
                                   'Do not relabel incompatible values.'})
+        nested_files = set()
+        if node.get('tool') == 'run_analysis_sandbox' and isinstance(node.get('input_bindings'), dict):
+            for target, binding in node['input_bindings'].items():
+                if isinstance(target, str) and target.startswith('input_files.'):
+                    _bind_sandbox_file(node, step_id, target, binding, nodes, ancestors[step_id],
+                                       conversation_root)
+                    nested_files.add(target)
         if node.get('tool') in {'run_analysis_sandbox', 'plot_result_code'}:
             if arguments.get('guidance_files'):
                 from .result_guidance import sandbox_guidance
@@ -661,7 +711,7 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                         'next_action': 'Bind an owned upstream file. Use a native producer to stage external data first.'})
                 # Check deterministic producer schemas even before the job starts.
                 if isinstance(source.get('units'), dict) and source['units']:
-                    for dep in node.get('depends_on', []):
+                    for dep in ancestors[step_id] if nested_files else node.get('depends_on', []):
                         upstream = nodes.get(dep, {})
                         if (upstream.get('tool') != 'run_pore_analysis'
                                 or upstream.get('arguments', {}).get('output_csv') != str(path)):
@@ -734,6 +784,8 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                 raise WorkflowContractError(issue, dict(step_id=step_id, parameter="input_path"))
 
         for target, binding in bindings.items():
+            if target in nested_files:
+                continue
             if isinstance(binding,dict) and 'json_pointer' in binding:
                 from .analysis_artifact_binding import declared_scalar_schema
                 from .output_contract import normalize_output,output_path
