@@ -3780,8 +3780,28 @@ async def _dispatch_conversation_lifecycle(username, conv, store):
         # by itself" loop.  Archive it for audit instead.  An active
         # formal DAG is deliberately exempt, because its persisted
         # node/job state proves there is real work to continue.
-        if (float(event.get('time', 0) or 0) < _PROCESS_STARTED_AT
-                and not formal_runtime_active and not default_review_binding):
+        archive_on_restart = (float(event.get('time', 0) or 0) < _PROCESS_STARTED_AT
+                              and not formal_runtime_active and not default_review_binding)
+        if archive_on_restart and runtime_state and runtime_state.get('status') == 'completed':
+            # A recovered claim can already be processing on this process.
+            # Its owner alone may settle it while the next sweep runs.
+            if 'processing' in (event.get('supervisor'), event.get('main_chat')):
+                continue
+            from agents.completion_resume import pending_completion
+            actor, uid = conv.session, conv.current_uid
+            resume = await asyncio.to_thread(pending_completion, event, runtime_state, actor,
+                                            username, conv.conv_id)
+            if (actor is not conv.session or uid != conv.current_uid
+                    or conv.interrupt_requested or conv.interrupt_message):
+                continue
+            if resume:
+                fresh = await asyncio.to_thread(actor._runtime_snapshot)
+                if (fresh != runtime_state or actor is not conv.session or uid != conv.current_uid
+                        or actor.goal_contract.to_dict() != fresh.get('goal_contract')
+                        or conv.interrupt_requested or conv.interrupt_message):
+                    continue
+                archive_on_restart = False
+        if archive_on_restart:
             details = {
                 'reason': 'pre-restart event has no active formal workflow',
                 'process_started_at': _PROCESS_STARTED_AT,
