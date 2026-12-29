@@ -296,7 +296,7 @@ def inspect_md_run(work_dir: str | Path, mode: str | None = None, max_log_bytes:
         if result['mode'] == 'md' and recorded_mode in (None, 'md'):
             from agents.md_production import production_summary
             try:
-                production = production_summary(raw)
+                production = production_summary(raw, include_samples=True)
             except (ValueError, OverflowError):
                 production = None
             if production:

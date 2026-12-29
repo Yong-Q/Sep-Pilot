@@ -1,10 +1,12 @@
 """Bounded endpoint facts from one native, stage-delimited LAMMPS run."""
+import json
 import math
+from pathlib import Path
 
 from .md_result_facts import parse_md_thermo
 
 
-def production_summary(raw):
+def production_summary(raw, *, include_samples=False):
     """Return no estimate for incomplete, repeated or mixed-stage records."""
     history = parse_md_thermo(raw)
     stages = [s for s in history['stage_markers'] if s['name'] == 'production']
@@ -35,6 +37,21 @@ def production_summary(raw):
                   sample_count=len(rows), first=endpoint(rows[0]), last=endpoint(rows[-1]),
                   loop_summary_line=block['loop_summaries'][0]['source']['line'],
                   convergence='unknown', scientific_acceptance=False)
+    # Small production runs can support many different downstream analyses.
+    # Store all observed numeric values for small runs only. Reconstruct
+    # them from verified log bytes when reviewing archived endpoint dossiers.
+    if include_samples and len(rows) <= 64 and len(columns) <= 32:
+        samples = {
+            'headers': list(columns),
+            'values': [row['values'] for row in rows],
+            'lines': [row['source']['line'] for row in rows],
+            'line_sha256': [row['source']['line_sha256'] for row in rows],
+            'complete': True,
+            'scope': 'All printed production samples in native order, including both endpoints. '
+                     'Interval lengths may vary. No interpolated steps or independent replicates.',
+        }
+        if len(json.dumps(samples, allow_nan=False, separators=(',', ':'))) <= 16384:
+            result['production_samples'] = samples
     # These are extrema of the finite sampled rows, not extrema of every
     # integration timestep or evidence of equilibration. Retain the first
     # occurrence of each extremum and its original solver line.
@@ -62,3 +79,129 @@ def production_summary(raw):
             if math.isfinite(change):
                 result['volume_change_percent'] = change
     return result
+
+
+def review_md_samples(root, node, facts):
+    """Rehydrate a bounded production trace only from its exact owned log.
+
+    Historical dossiers stay unchanged. A changed, ambiguous or oversized
+    input cannot contribute new evidence to an answer.
+    """
+    from .ml_dataset import read_owned
+
+    try:
+        native = facts['md_native']
+        sample = native['production_thermo']
+        if (native['mode'] != 'md' or not 2 <= sample['sample_count'] <= 64
+                or node['contract']['tool'] != 'run_md_optimize'):
+            return facts
+        artifact = native['artifacts']['solver.log']
+        work = Path(node['result']['work_dir'])
+        log = work / 'solver.log'
+        if (not work.is_absolute() or not work.is_relative_to(root)
+                or native['result_dir'] != str(work) or artifact['path'] != str(log)
+                or artifact['sha256'] != sample['source_sha256']
+                or not 0 < artifact['bytes'] <= 4_000_000):
+            return facts
+        raw, source = read_owned(root, log, limit=4_000_000)
+        if source['sha256'] != artifact['sha256'] or len(raw) != artifact['bytes']:
+            return facts
+        current = production_summary(raw, include_samples=True)
+        if not current:
+            return facts
+        series = current.pop('production_samples', None)
+        if (not series or not all(sample.get(key) == current[key] for key in
+                ('source_sha256', 'id', 'sample_count', 'column_units', 'first', 'last',
+                 'native_mpi_tasks', 'native_steps', 'unit_style', 'loop_summary_line'))):
+            return facts
+        return dict(facts, md_native=dict(native, production_thermo=dict(sample, production_samples=series)))
+    except (KeyError, TypeError, ValueError, OSError, IndexError, AttributeError, OverflowError):
+        return facts
+
+
+def completed_md_placement(root, node, facts):
+    """Only a terminal owned observation may attest to actual placement."""
+    import re
+    from .job_watch import get_watch
+
+    try:
+        job_id, = node['job_ids']
+        record = get_watch().get(str(job_id))
+        work = Path(node['result']['work_dir'])
+        if (not record or not work.is_absolute() or not work.is_relative_to(root)
+                or not node.get('attempt_id') or not node.get('recovery_key')
+                or str(node['result']['job_id']) != str(job_id)
+                or str(record['job_id']) != str(job_id) or record['tool'] != 'run_md_optimize'
+                or node['contract']['tool'] != record['tool']
+                or (record['username'], record['conv_id']) != (root.parent.name, root.name)
+                or any(record[k] != node[k] for k in ('attempt_id', 'recovery_key'))
+                or record['work_dir'] != str(work) or facts['md_native']['result_dir'] != str(work)
+                or not node.get('jobs_confirmed_terminal')
+                or record['state'] != 'COMPLETED' or record['terminal'] is not True
+                or record['failed'] is not False
+                or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', record['node'])):
+            return None
+        return dict(job_id=str(job_id), scheduler_status=record['state'], reported_node=record['node'],
+                    source='owned_terminal_job_watch', scope='Placement only. No measured memory usage.')
+    except (KeyError, TypeError, ValueError, OSError, AttributeError):
+        return None
+
+
+def md_delivery_context(root, node, facts):
+    """Separate submitted conditions, observed MPI work and scheduler placement."""
+    import shlex
+    from .ml_dataset import read_owned
+    from .slurm_evidence import cpu_request
+
+    placement = completed_md_placement(root, node, facts)
+    if not placement:
+        return None
+    try:
+        work = Path(node['result']['work_dir'])
+        native = facts['md_native']
+        def bound(name):
+            expected = native['artifacts'][name]
+            file = work / name
+            if expected['path'] != str(file) or not 0 < expected['bytes'] <= 256 * 1024:
+                raise ValueError('invalid MD source')
+            raw, source = read_owned(root, file, limit=256 * 1024)
+            if source['sha256'] != expected['sha256'] or len(raw) != expected['bytes']:
+                raise ValueError('MD source changed')
+            return raw
+
+        if node['result']['script'] != str(work / 'submit.sh'):
+            return placement
+        script = bound('submit.sh')
+        result = json.loads(bound('md_result.json'))
+        command, = [shlex.split(line) for line in script.decode().splitlines() if '--parameters' in line]
+        if (len(command) != 5 or Path(command[1]).name != 'md_runtime.py'
+                or command[2:4] != ['--publish-result', '--parameters']):
+            return placement
+        params = json.loads(command[-1])
+        allocation = node['resource_allocation']
+        request = cpu_request(script, dict(allocation, cpus_per_task=allocation['cpus']))
+        effective = node.get('effective_arguments') or node['contract']['arguments']
+        cif = Path(params['cif_path'])
+        thermostat = native['production_thermo']
+        fields = ('cutoff', 'temperature', 'pressure', 'timestep', 'force_field', 'mode',
+                  'warmup_steps', 'equilibration_steps', 'production_steps', 'cif_path')
+        if (not cif.is_absolute() or not cif.is_relative_to(root) or '..' in cif.parts
+                or result['cif_name'] != cif.stem or result['work_dir'] != str(work)
+                or params['mode'] != 'md' or params['output_dir'] != str(work)
+                or any(effective.get(k) != params[k] for k in fields)
+                or result['success'] is not True or result['stage_budget_completed'] is not True
+                or thermostat['native_mpi_tasks'] != params['n_procs']
+                or thermostat['native_steps'] != params['production_steps']):
+            return placement
+        steps = {key: params[key + '_steps'] for key in ('warmup', 'equilibration', 'production')}
+        if any(type(n) is not int or n < 0 for n in steps.values()):
+            return placement
+        steps['total'] = sum(steps.values())
+        if result['actual_steps'] != steps:
+            return placement
+        return dict(placement, submitted_resources=request,
+                    submitted_parameters={k:params[k] for k in fields}, actual_steps=steps,
+                    parameter_scope='Submitted adapter arguments and completed stage counts. '
+                                    'The CIF path alone does not prove its historical contents.')
+    except (KeyError, ValueError, TypeError, OSError, IndexError, AttributeError, OverflowError):
+        return placement

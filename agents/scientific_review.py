@@ -569,6 +569,9 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                 continue
             observations=[]
             facts = _with_gcmc_execution(state, step, root.parent, dossier.get('method_facts') or {})
+            if expected['tool'] == 'run_md_optimize' and facts.get('md_native'):
+                from .md_production import review_md_samples
+                facts = review_md_samples(root.parent, node, facts)
             if expected['tool'] == 'run_pore_analysis' and facts.get('pore_native'):
                 from .pore_facts import inspect_pore
                 from .result_validation import _result_root
@@ -587,6 +590,11 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                             'call_id': record['call_id'], **{k: expected[k] for k in ('step_id','attempt_id','job_ids')},
                             'method_facts': facts,
                             'artifact_observations':observations,'typed_scientific_facts_available':bool(facts)})
+            if expected['tool'] == 'run_md_optimize' and facts.get('md_native'):
+                from .md_production import md_delivery_context
+                placement = md_delivery_context(root.parent, node, facts)
+                if placement:
+                    sources[-1]['controller_evidence'] = placement
             if expected['tool'] == 'run_pore_analysis' and facts.get('pore_native'):
                 from .pore_facts import submission_evidence
                 sources[-1]['controller_evidence'] = submission_evidence(root.parent, node, facts['pore_native'])

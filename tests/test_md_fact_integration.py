@@ -352,3 +352,15 @@ def test_production_extrema_are_from_sampled_rows_not_just_endpoints():
     assert volume['range'] == 30 and volume['maximum_step'] == 76
     assert not volume['nonincreasing'] and not volume['nondecreasing']
     assert not evidence['scientific_acceptance']
+
+
+def test_md_direct_inspection_exposes_all_production_samples_without_extra_read(md_run):
+    from bimem_agent.result_inspector import inspect_md_run
+    (md_run / 'md_result.json').write_text(json.dumps({'mode':'md', 'success':True}))
+    with (md_run/'solver.log').open('a') as log:
+        log.write(_production_block())
+    info = inspect_md_run(md_run)['production_thermo']
+    assert info['production_samples']['values'] == [[72,299,1000],[76,297,1010],[80,296,980]]
+    assert info['production_samples']['headers'] == ['Step','Temp','Volume']
+    assert info['production_samples']['lines'][0] == info['first']['line']
+    assert info['production_samples']['lines'][-1] == info['last']['line']
