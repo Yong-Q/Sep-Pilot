@@ -7,7 +7,7 @@ tool argument, file extension, or model-provided context grants execution.
 from .membrane import ADAPTERS as MEMBRANE_TOOLS
 
 _DOMAIN_TOOLS=frozenset(MEMBRANE_TOOLS) | frozenset({
-    'generate_structure','run_pacman_charge','run_cdft','run_gcmc_isotherm',
+    'compare_paired_metrics','run_analysis_sandbox','generate_structure','run_pacman_charge','run_cdft','run_gcmc_isotherm',
     'run_gcmc_batch','run_isotherm_chain','run_henry','run_henry_chain',
     'run_vasp','run_md_optimize','run_string_tst','run_external_potential',
     'run_pore_analysis','run_xtb_optimize','calc_binding_energy','extract_features',

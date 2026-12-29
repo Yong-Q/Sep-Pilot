@@ -48,7 +48,8 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
         raise PermissionError('result inspection belongs to a different Session owner')
     native_kind = native_inspection_kind(node.get('contract'))
     is_cdft = native_kind == 'cdft_native'
-    if native_kind is None:
+    local = (node.get('contract') or {}).get('tool') in {'run_analysis_sandbox', 'compare_paired_metrics'}
+    if native_kind is None and not local:
         return {'status': 'unsupported', 'read_only': True, 'executed': False,
                 'step_id': step_id, 'error': 'native result inspection is not implemented for this tool/action',
                 'supported_capabilities': {'run_gcmc_isotherm':['native_results'],'run_gcmc_batch':['native_results'],
@@ -101,6 +102,10 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             raise ValueError('owned result inspection was superseded or its native attempt changed')
 
     current()
+    if local:
+        result = _inspect_analysis(runtime, state, step_id, goal)
+        current()
+        return result
     if native_kind == 'membrane_native':
         from .membrane_results import inspect
         result = inspect(runtime, state, step_id, native_binding)
@@ -125,6 +130,36 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             'provenance_sha256': digest, 'method_facts': {'gcmc_native': proof['native']},
             'scientific_acceptance_unchanged': True,
             'statistical_convergence_established': False}
+
+
+def _inspect_analysis(runtime, state, step_id, goal):
+    """Observe an owned, finished local node without granting scientific acceptance."""
+    from .report_recovery import _same
+    from .workflow_patch import execution_contract
+    node = state['nodes'][step_id]
+    contract = node['contract']
+    approved = [n for n in goal.get('approved_nodes', []) if n.get('step_id') == step_id]
+    if (goal.get('approved_plan_version') != state.get('plan_version')
+            or goal.get('version') != state.get('goal_contract', {}).get('version')
+            or len(approved) != 1 or not _same(execution_contract(approved[0]), execution_contract(contract))):
+        raise ValueError('local analysis is not bound to the current approved plan')
+    receipt = dict(step_id=step_id, read_only=True, executed=False, no_resubmission=True,
+                   node_status=node.get('status'), phase=node.get('phase'),
+                   plan_version=state['plan_version'], scientific_acceptance=False)
+    if node.get('status') != 'succeeded':
+        return dict(receipt, status='not_ready')
+    if not node.get('token') or node.get('phase') != 'finish' or not node.get('tool_returned'):
+        raise ValueError('missing completed local analysis receipt')
+    if contract['tool'] == 'run_analysis_sandbox':
+        from .sandbox_recipe import sandbox_review_source
+        source = sandbox_review_source(runtime.root, state, step_id, 2 * 1024**2)
+        if not source:
+            raise ValueError('sandbox source or published artifacts could not be verified')
+        return dict(receipt, status='inspected', **{key: source[0][key] for key in (
+            'artifact_observations', 'input_sources', 'sandbox_correction_attempts', 'call_id')})
+    from .scientific_review import _paired_source
+    source, _ = _paired_source(state, step_id, runtime.root, 2 * 1024**2)
+    return dict(receipt, status='inspected', metrics=source['method_facts']['paired_metrics'])
 
 
 def _inspect_cdft_dossier(runtime,state,node,goal,step_id,current):

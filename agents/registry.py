@@ -4047,7 +4047,7 @@ _SCHEMAS = {
         "schema":{"type":"object","properties":{"step_id":{"type":"string","minLength":1},"timeout_seconds":{"type":"integer","minimum":1},"walltime":{"type":"string","pattern":"^[0-9]+:[0-5][0-9]:[0-5][0-9]$"}},"required":["step_id","timeout_seconds","walltime"],"additionalProperties":False},
     },
     "inspect_workflow_result": {
-        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports GCMC, cDFT submit, membrane inverse design and membrane model inference. Block count does not establish convergence.",
+        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports GCMC, cDFT submit, membrane models, run_analysis_sandbox artifacts and compare_paired_metrics. Local results return not_ready until completed. Block count does not establish convergence.",
         "schema": {"type": "object", "properties": {"step_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["step_id"], "additionalProperties": False},
     },
     "inspect_runtime": {
@@ -5313,6 +5313,10 @@ _SCHEMAS['ml_active_learning'] = {
         'output_dir': dict(_ML_PATH), 'output_csv': dict(_ML_PATH)}, 'required': ['model_dir'],
         'oneOf': [{'not': {'anyOf': [{'required': [name]} for name in ('cif_path', 'cif_dir', 'candidate_csv', 'data_csv')]}}]
             + [{'required': [name]} for name in ('cif_path', 'cif_dir', 'candidate_csv', 'data_csv')]}}
+from . import paired_metrics
+_SCHEMAS['compare_paired_metrics'] = paired_metrics.SCHEMA
+_EXECUTORS['compare_paired_metrics'] = paired_metrics.execute
+
 _SCHEMAS['ml_inspect_result'] = {
     'description': 'Read and verify one exact owned native ML job: match scheduler owner/attempt/request/dataset/model/artifact hashes. Supply numeric job_id or its native work_dir; does not fit, submit or approve scientific truth. Use the returned immutable model/data paths instead of guessing filenames.',
     'schema': {'type': 'object', 'properties': {'job_id': {'type': 'string', 'pattern': '^[0-9]+$'}, 'work_dir': dict(_ML_PATH)},

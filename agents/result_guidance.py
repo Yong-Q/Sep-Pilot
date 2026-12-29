@@ -95,3 +95,24 @@ def stage_guidance(phase, payload, reader):
     if sum(len(page["text"].encode("utf-8")) for page in pages[len(defaults):]) > _MAX_EXTRA_BYTES:
         raise ValueError("Extra result guidance exceeds bounded load")
     return [{key: page[key] for key in ("path", "sha256", "text")} for page in pages]
+
+
+def sandbox_guidance(names):
+    """Resolve reviewed project IDs or manifest paths, preserving sandbox input order."""
+    from .project_skills import SKILLS
+    if not names:
+        return []
+    if (not isinstance(names, list) or len(names) > 8 or not all(isinstance(k, str) for k in names)
+            or len(names) != len(set(names))):
+        raise ValueError('Use up to eight distinct guidance paths or project skill IDs')
+    paths = [name for name in names if name not in SKILLS]
+    pages = read_result_guidance(paths)['files'] if paths else []
+    indexed = {page['path']: page for page in pages}
+    for name in names:
+        if name in SKILLS:
+            text = SKILLS[name].guide
+            raw = text.encode('utf-8')
+            indexed[name] = dict(path=name, text=text, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    if sum(page['bytes'] for page in indexed.values()) > 98304:
+        raise ValueError('Sandbox guidance exceeds bounded load')
+    return [indexed[name] for name in names]

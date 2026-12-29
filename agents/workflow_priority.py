@@ -87,3 +87,16 @@ def order_events(events, state):
         return [event for _, event in sorted(enumerate(ordered), key=key)]
     except (ValueError, TypeError, KeyError, AttributeError):
         return ordered
+
+
+def order_dispatch(state, ready, blocked):
+    """Prefer work unlocking live branches. Keep plan order for equal scores."""
+    ready = list(ready)
+    if len(ready) < 2:
+        return ready
+    try:
+        nodes = {key: node for key, node in state['nodes'].items() if key not in blocked}
+        scores = _scores({'nodes': nodes})
+        return sorted(ready, key=scores.__getitem__, reverse=True)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ready

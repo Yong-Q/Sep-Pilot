@@ -143,6 +143,15 @@ def is_readonly_request(text: str) -> bool:
     preparing = bool(re.search(
         r'(?:生成|准备|写出|构建).{0,8}(?:输入|脚本|文件|结构|参数)|\b(?:prepare|generate)\b',
         preparation, re.IGNORECASE))
+    # A prohibition on new jobs still permits an explicitly requested local
+    # deliverable. Keep submission authority off and preserve strict read-only.
+    if (prohibited and not preparing and not re.search(_READONLY_SCOPE, scope, re.I)
+            and not _capability_only(scope)):
+        preparing = any(
+            re.search(r'(?:交付|导出|输出|生成|保存|写出|提供).{0,24}(?:csv|pdf|图表|文件|报告)|'
+                      r'\b(?:export|deliver|save|produce|generate)\b.{0,40}\b(?:csv|pdf|file|plot|report)\b', clause, re.I)
+            and not re.search(r'不|无需|禁止|别|如果|是否|能否|\b(?:not|no|never|without|if)\b', clause, re.I)
+            for clause in re.split(r'[，,。；;!?！？\n]', preparation))
     return (prohibited or _capability_only(scope)) and not preparing
 
 
@@ -659,8 +668,9 @@ class GoalContract:
         changed = False
 
         if prohibits_submission(text) or is_readonly_request(text):
-            changed = self.execution_mode != 'read_only' or self.execution_authorized
-            self.execution_mode = 'read_only' if is_readonly_request(text) else 'prepare_only'
+            mode = 'read_only' if is_readonly_request(text) else 'prepare_only'
+            changed = self.execution_mode != mode or self.execution_authorized
+            self.execution_mode = mode
             self.execution_authorized = False
             self.requires_plan_approval = False
         elif deferred_action or (new_parameters.get("pure_components_only") and not is_direct):
@@ -983,7 +993,7 @@ class GoalContract:
             f"受保护方法: {self.method or '(未指定)'}\n"
             f"受保护参数: {self.parameters or '(未指定)'}\n"
             f"执行已授权: {self.execution_authorized}\n"
-            f"执行范围: {self.execution_mode}（read_only只查证，不编译计算链、不提交计算）\n"
+            f"执行范围: {self.execution_mode}（read_only只查证；prepare_only仅按要求编排本地准备或分析交付，两者均不提交新作业）\n"
             f"需要方案确认: {self.requires_plan_approval}\n"
             f"已批准方案版本: {self.approved_plan_version or '(无)'}\n"
             "有效用户指令:\n" + directives + "\n"

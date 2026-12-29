@@ -322,8 +322,8 @@ def plot_result_code(script,input_tables=None,output_dir=None,*,owned_root,timeo
     if bool(input_tables)==bool(input_files):raise ValueError('choose exactly one input_tables or input_files source set')
     descriptors=input_files if input_files is not None else input_tables
     if not isinstance(descriptors,list) or not descriptors or (_mode=='plot' and len(descriptors)>8):raise ValueError('require owned source inputs within the sandbox resource budget')
-    from .result_guidance import read_result_guidance
-    guidance=read_result_guidance(guidance_files)['files'] if guidance_files else []
+    from .result_guidance import sandbox_guidance
+    guidance = sandbox_guidance(guidance_files)
     sources=[];audits=[];names=[];derived=[];total=0
     for i,table in enumerate(descriptors):
         allowed={'path','units','method_column'}|({'input_id','format','expected_sha256'}if input_files is not None else set())

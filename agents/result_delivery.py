@@ -39,6 +39,28 @@ def _scope(root, state, owner):
     return root, goal
 
 
+def verified_producer_result(files, root, step, node):
+    """Bind a node result to the original call and the worker checkpoint."""
+    contract = node['contract']
+    ref = node.get('result_ref') or {}
+    call_id = ref.get('call_id')
+    if not isinstance(call_id, str) or not _ID.fullmatch(call_id):
+        raise ValueError('accepted report lacks native producer evidence')
+    expected = root / 'evidence' / (call_id + '.json')
+    if str(expected) != ref.get('evidence_path'):
+        raise PermissionError('deliverable producer evidence escaped its owner')
+    call, _ = files.read(expected, as_json=True)
+    result = _decoded(call.get('result'))
+    if (call.get('call_id') != call_id or call.get('tool') != contract.get('tool')
+            or call.get('failed') is not False
+            or not _same(call.get('params'), node.get('effective_arguments') or contract.get('arguments'))
+            or not _same(result, _decoded(node.get('result'))) or not isinstance(result, dict)):
+        raise ValueError('accepted deliverable does not match its native producer')
+    checkpoint_call_witness(files, ref.get('checkpoint_path'), call,
+                            step_id=step, require_result_hash=True)
+    return result
+
+
 def _entries(root, state, owner):
     root, goal = _scope(root, state, owner)
     files = _OwnedFiles(root, owner)
@@ -67,22 +89,7 @@ def _entries(root, state, owner):
                     and (published.get('ok') is not True
                          or published.get('status') != 'rendered_needs_review')):
                 continue
-            ref = node.get('result_ref') or {}
-            call_id = ref.get('call_id')
-            if not isinstance(call_id, str) or not _ID.fullmatch(call_id):
-                raise ValueError('accepted report lacks native producer evidence')
-            expected = root / 'evidence' / (call_id + '.json')
-            if str(expected) != ref.get('evidence_path'):
-                raise PermissionError('deliverable producer evidence escaped its owner')
-            call, _ = files.read(expected, as_json=True)
-            result = _decoded(call.get('result'))
-            if (call.get('call_id') != call_id or call.get('tool') != contract.get('tool')
-                    or call.get('failed') is not False
-                    or not _same(call.get('params'), node.get('effective_arguments') or contract.get('arguments'))
-                    or not _same(result, _decoded(node.get('result'))) or not isinstance(result, dict)):
-                raise ValueError('accepted deliverable does not match its native producer')
-            checkpoint_call_witness(files, ref.get('checkpoint_path'), call,
-                                    step_id=step, require_result_hash=True)
+            result = verified_producer_result(files, root, step, node)
             candidates = []
             if contract["tool"] in ADAPTERS:
                 from .membrane_tables import sealed_result

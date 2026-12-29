@@ -698,12 +698,12 @@ class Session:
         results are never used to manufacture a diagnosis here.
         """
         if task_related_only and not self._workflow_reply_context_required():return None
-        from .workflow_reply_facts import current_task_status
+        from .workflow_reply_facts import current_task_status, tracked_plan
         runtime=observed_state if observed_state is not None else (self._runtime_snapshot() if self._runtime_snapshot else {})
         goal=self.goal_contract.to_dict()
         facts=current_task_status(runtime,username=username,conv_id=conv_id,
             goal=goal,evidence_root=self._evidence_root)
-        if facts is None and goal.get('execution_authorized')is True and goal.get('approved_nodes'):
+        if facts is None and tracked_plan(goal) and goal.get('approved_nodes'):
             # No foreign/stale node data enters this marker. A related task
             # cannot silently become an ordinary "complete" reply on mismatch.
             return {'schema_version':1,'scope':{'username':username,'conv_id':conv_id},
@@ -720,6 +720,15 @@ class Session:
                  and not c.get('failed')]
         runtime = self._runtime_snapshot() if self._runtime_snapshot else {}
         native_sources = native_result_sources(runtime, self._evidence_root, answer)
+        # A chat response often names only the exported table. Include the
+        # statistics computed from it, even when the worker has no output file.
+        paired = {key for key, node in (runtime.get('nodes') or {}).items()
+                  if node.get('status') == 'succeeded'
+                  and node.get('contract', {}).get('tool') == 'compare_paired_metrics'}
+        if paired and runtime.get('status') == 'completed' and self._workflow_reply_context_required():
+            native_sources += native_result_sources(runtime, self._evidence_root, selected_steps=paired)
+        else:
+            paired = set()
         # A report link may be the only reference in a chat answer. Follow
         # the approved producer chain so the reviewer sees the measured or
         # predicted facts behind it, including across report fragments.
@@ -772,7 +781,7 @@ class Session:
                         pass
         proven_steps={item['step_id'] for item in native_sources}
         source_gaps=[{'step_id':step,'reason':'referenced native evidence could not be verified'}
-                     for step in sorted(required | set(referenced_native_steps(runtime,self._evidence_root,answer))) if step not in proven_steps]
+                     for step in sorted(required | paired | set(referenced_native_steps(runtime,self._evidence_root,answer))) if step not in proven_steps]
         native_bindings = []
         for source in native_sources:
             current_node = runtime.get('nodes',{}).get(source['step_id'],{})
@@ -824,6 +833,7 @@ class Session:
             'knowledge_fingerprint': knowledge_fingerprint(self.config.project_root),
             'main_already_handling': True,
             'instruction': ('按原问题和当前有效目标逐项核对交付，包括由结果触发的后续步骤。'
+                            '区分实测、模拟与预测。按气体分列的表既可能来自混合物也可能来自纯组分；没有组成证据时不应断言进料类型。'
                             '已批准的节点完成不等于目标全部完成。若有已触发的明确要求尚未执行，'
                             '即使答案如实披露缺项，也不能把它当作完整交付通过审核，指出缺失步骤和证据。'
                             '没有触发的分支、未要求的扩展不要额外要求。'
@@ -1623,6 +1633,7 @@ class Session:
             not self.goal_contract.gases or covered_gases == set(self.goal_contract.gases)
             or non_submission_plan and not covered_gases and all(
                 node.get('tool') in {'read_file', 'read_scientific_document', 'inspect_path', 'run_analysis_sandbox',
+                                     'compare_paired_metrics', 'convert_physical_units',
                                      'plot_result_code', 'generate_scientific_report', 'generate_result_figures'}
                 for node in nodes)
         )
@@ -2572,6 +2583,10 @@ class Session:
     def _chain_required_block(self, tool: str) -> str:
         """Require a session-owned DAG before production tools or handoffs."""
         from .parallel_workflow import READ_ONLY
+        if (tool == 'compare_paired_metrics' and self._current_line_id and self._on_workflow_start
+                and getattr(self.current_agent, 'name', '') in {'lead-orchestrator', 'analyst'}):
+            return ('[CHAIN_REQUIRED] Run quantitative comparison as an analyst DAG node. '
+                    'Read existing receipts instead of duplicating completed calculations.')
         if tool in READ_ONLY:
             return ''
         # Framework maintenance must remain reachable when the DAG compiler

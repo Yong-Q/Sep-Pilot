@@ -33,11 +33,13 @@ The diagram shows the principal roles and data flow. The lifecycle diagram shows
 
 The lead agent turns the research question into a directed acyclic graph (DAG). When it hands a step to a specialist, it saves the receiving role, the user's current conditions and the relevant evidence. A restarted conversation can resume with that specialist. If the user pauses a plan and changes a parameter, workers check the conversation and plan revision before claiming the next step.
 
-Independent nodes can run concurrently. For a Slurm calculation, the executor records the owner, scheduler, job ID and submission script. If the submission response times out, the workflow keeps the attempt open for reconciliation. A dependent reader advances when the job state and its recorded outputs support completion.
+Independent nodes can run concurrently. When worker slots are scarce, the scheduler prioritizes ready steps that unblock other work. It reserves a batch of compatible steps in one transaction and checks resource conflicts within the batch. For a Slurm calculation, the executor records the owner, scheduler, job ID and submission script. If the submission response times out, the workflow keeps the attempt open for reconciliation. A dependent reader advances when the job state and its recorded outputs support completion.
 
 The agent that encounters a missing file can consult the task's source index and continue. Repeated failures can reach the supervisor and repair agent, which pass the coordinator a proposed change and the evidence needed to verify it. The operations panel shows which role has received the handoff.
 
 Analysis agents can use native tools or an isolated Python sandbox to process results, render figures and produce a PDF. The [figure style guide](docs/llm-result-plotting.md) explains the shared palette, sizing, editable exports and how to override the defaults. Reports can cite files, links or DOIs consulted during the task. Scientific conclusions still require evidence of convergence, appropriate units and a valid comparison.
+
+For a comparison of model predictions and simulations, ask for errors by gas and a table of matched observations. The analyst can align separate files in the sandbox and pass the CSV to `compare_paired_metrics`. The tool reports missing pairs, bias, MAE and RMSE. The supervisor can inspect the source table and the calculation receipt. Matching declared units alone cannot establish that temperatures, pressures or measurement bases agree.
 
 ### How agents choose skills
 

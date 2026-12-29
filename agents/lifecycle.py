@@ -216,7 +216,17 @@ def native_progress_receipt(event, runtime):
     if kind not in {"workflow_started", "plan_patch_applied", "job_completed", "worker_completed",
                     "worker_resource_review_waiting"}:
         return None
-    if not nodes or not any(native_inspection_kind(node.get("contract")) for node in nodes.values()):
+    # Local exports and their readers have no scheduler transition to
+    # diagnose. Only acknowledge start/activation for the exact live graph.
+    # Keep worker completion, failure and final scientific review independent.
+    local = (kind in {"workflow_started", "plan_patch_applied"} and nodes
+             and not payload.get("error") and not payload.get("failure_recovery")
+             and any(n.get("contract", {}).get("tool") == "compare_paired_metrics" for n in nodes.values())
+             and all(n.get("contract", {}).get("tool") in {
+                 "run_analysis_sandbox", "compare_paired_metrics", "read_file", "read_scientific_document"}
+                 and n.get("status") in {"running", "pending", "succeeded"} for n in nodes.values())
+             and any(n.get("status") in {"running", "succeeded"} for n in nodes.values()))
+    if not local and (not nodes or not any(native_inspection_kind(node.get("contract")) for node in nodes.values())):
         return None
     if kind == "workflow_started":
         from .parallel_workflow import WorkflowStore

@@ -922,6 +922,9 @@ claimed final report. Figure gaps require normal plot nodes, never invented imag
 """
 
 # Native ML result/dataflow controls; model execution stays with the analyst.
+compare_paired_metrics = _tool('compare_paired_metrics')
+for _observer in (ANALYST, ORCHESTRATOR, SUPERVISOR):
+    _observer.functions.append(compare_paired_metrics)
 ml_inspect_result = _tool('ml_inspect_result')
 ml_append_labels = _tool('ml_append_labels')
 for _native_ml_tool in (ml_inspect_result, ml_append_labels):

@@ -25,7 +25,7 @@ from .state_io import json_transaction, write_checkpoint, compact_checkpoint_evi
 from .workflow_patch import patched_graph
 from .output_contract import output_path, artifact_fact
 
-READ_ONLY = frozenset({'discover_skills', 'lookup_membrane_seed', 'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
+READ_ONLY = frozenset({'compare_paired_metrics', 'discover_skills', 'lookup_membrane_seed', 'diagnose_job', 'discover_forcefield', 'ml_feature_importance', 'get_tool_schema', 'read_file', 'check_job', 'resource_health', 'inspect_workflow_result', 'assess_job_resources', 'find_cif', 'list_my_jobs', 'query_literature', 'ml_active_learning_plan', 'inspect_run', 'ml_inspect_result', 'ml_template_plan', 'convert_physical_units', 'inspect_path', 'validate_framework_charges', 'read_scientific_document', 'inspect_forcefield', 'inspect_runtime', 'resource_review_decision', 'grep_search'})
 KINDS = {'generate_structure': 'structures', 'run_pacman_charge': 'charged',
     'stage_cif_subset': 'structures', 'analyze_gcmc_screening': 'gcmc_analysis',
     'run_henry': 'gcmc', 'run_gcmc_isotherm': 'gcmc', 'run_gcmc_batch': 'gcmc',
@@ -1584,6 +1584,29 @@ class WorkflowStore:
             if expected_versions is not None and self.dispatch_revision(workflow) != expected_versions:
                 return None
             return self._claim_locked(data, workflow_id, step_id, control_valid=control_valid)
+
+    def claim_ready(self, workflow_id, candidates, revision, limit, *, control_valid=None):
+        """Reserve a bounded wave under one lock, including all intra-wave leases."""
+        if limit <= 0 or not candidates:
+            return []
+        if len(candidates) == 1:
+            options = {'control_valid': control_valid} if control_valid is not None else {}
+            ticket = self.claim(workflow_id, candidates[0], revision, **options)
+            return [(candidates[0], ticket)] if ticket else []
+        tickets = []
+        with json_transaction(self.path) as data:
+            workflow = data.get('workflows', {}).get(workflow_id, {})
+            if self.dispatch_revision(workflow) != revision:
+                return []
+            if any(n.get('status') == 'uncertain' for n in workflow.get('nodes', {}).values()):
+                return []
+            for step_id in candidates:
+                if len(tickets) >= limit or (control_valid is not None and not control_valid()):
+                    break
+                ticket = self._claim_locked(data, workflow_id, step_id, control_valid=control_valid)
+                if ticket:
+                    tickets.append((step_id, ticket))
+        return tickets
 
     def _claim_locked(self, data, workflow_id, step_id, *, control_valid=None):
         workflow = data.get('workflows', {}).get(workflow_id, {})
@@ -3661,6 +3684,17 @@ class ParallelWorkflow:
         if review_evidence is not None and (not isinstance(review_evidence,dict) or review_valid is None):
             raise ValueError('owner review evidence requires its trusted native validator')
         node=self.snapshot()['nodes'][step_id]
+        if (node['status'] == 'succeeded' and node.get('phase') == 'finish'
+                and node['contract']['tool'] in {'run_analysis_sandbox', 'compare_paired_metrics'}
+                and node.get('token') and not node.get('job_ids') and native_receipt is None
+                and review_valid is None):
+            observation = self.inspect_workflow_result(step_id, expected_token=node['token'],
+                                                       control_valid=control_valid)
+            if observation.get('status') != 'inspected':
+                raise ValueError('local result is no longer current')
+            return dict(ok=True, step_id=step_id, phase='finish', already_finished=True,
+                        scientific_acceptance=False, no_resubmission=True,
+                        next_action='Local execution already finished. Use its evidence for final review.')
         if node['status'] == 'succeeded' and node.get('node_verification'):
             return {'ok': True, 'step_id': step_id, 'phase': 'finish', 'already_finished': True,
                     'verification': copy.deepcopy(node['node_verification']),
@@ -5985,17 +6019,41 @@ class ParallelWorkflow:
                     return
             blocked_nodes = _blocked_branches(state['nodes'],
                 set(blocked_nodes) | set((self.main._pending_workflow_patch or {}).get('affected_nodes', [])))
-            for step_id, candidate in state['nodes'].items():
-                # Negative observations only avoid known-ineligible IO. Every
-                # positive candidate retains the original fresh claim/CAS.
-                if (step_id in blocked_nodes or candidate.get('status') != 'pending'
-                        or _unfinished_ancestors(state['nodes'], step_id)):
-                    continue
-                if len(self.futures) >= self.max_workers: break
-                if control_valid is not None and not control_valid(): break
-                options = {'control_valid': control_valid} if control_valid is not None else {}
-                ticket = self.store.claim(self.workflow_id, step_id, self.store.dispatch_revision(state), **options)
-                if ticket: self.futures[step_id] = self.pool.submit(self._worker, step_id, ticket)
+            slots = self.max_workers - len(self.futures)
+            if slots <= 0 or (control_valid is not None and not control_valid()):
+                return
+            from .workflow_priority import order_dispatch
+            ready = [key for key, node in state['nodes'].items()
+                     if key not in blocked_nodes and key not in self.futures
+                     and node.get('status') == 'pending' and not _unfinished_ancestors(state['nodes'], key)]
+            if len(ready) > slots:
+                ready = order_dispatch(state, ready, blocked_nodes)
+            tickets = self.store.claim_ready(self.workflow_id, ready, self.store.dispatch_revision(state),
+                                             slots, control_valid=control_valid)
+            for index, (step_id, ticket) in enumerate(tickets):
+                try:
+                    self._submit_claim(step_id, ticket)
+                except Exception:
+                    for key, unstarted in tickets[index:]:
+                        self.store.release_preflight_claim(self.workflow_id, key, unstarted['token'])
+                    raise
+
+    def _submit_claim(self, step_id, ticket):
+        # submit() can enqueue before raising on thread creation. Never let a
+        # queued callback enter a scientific tool after its lease is released.
+        accepted = False
+        decision = threading.Event()
+
+        def start(key, claim):
+            decision.wait()
+            if accepted:
+                self._worker(key, claim)
+
+        try:
+            self.futures[step_id] = self.pool.submit(start, step_id, ticket)
+            accepted = True
+        finally:
+            decision.set()
 
     def dispatch_user_report_only(self,step_id,*,control_valid,proof,packet,ticket):
         """Submit only the already claimed report; every failure is bounded."""

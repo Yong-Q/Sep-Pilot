@@ -354,6 +354,36 @@ def _completed_presentation_source(state, step, root, remaining):
                 review_mode=result.get("review_mode")), producer["size"]
 
 
+def _paired_source(state, step, root, remaining):
+    """Verify both the worker receipt and its exact paired table before review."""
+    from .report_recovery import _OwnedFiles, _same
+    from .result_delivery import verified_producer_result
+    from .workflow_patch import execution_contract
+    node = state['nodes'][step]
+    goal = state['goal_contract']
+    approved, = [n for n in goal['approved_nodes'] if n.get('step_id') == step]
+    if (state['plan_version'] != goal['approved_plan_version'] or node.get('phase') != 'finish'
+            or node.get('status') != 'succeeded' or not node.get('token') or not node.get('tool_returned')
+            or not _same(execution_contract(approved), execution_contract(node['contract']))):
+        raise ValueError('paired metrics do not match the approved node')
+    files = _OwnedFiles(root, {key: state[key] for key in ('username', 'conv_id')})
+    try:
+        result = verified_producer_result(files, root, step, node)
+        ref = node['result_ref']
+        _, producer = files.read(ref['evidence_path'])
+        args = node.get('effective_arguments') or node['contract']['arguments']
+        _, fact = files.read(args['data_csv'])
+        if (producer['size'] > remaining or result.get('ok') is not True
+                or not _same(result.get('source'), {k: fact[k] for k in ('path', 'size', 'sha256')})):
+            raise ValueError('paired metrics source changed or exceeded review budget')
+        return dict(step_id=step, path=ref['evidence_path'], sha256=producer['sha256'],
+                    call_id=ref['call_id'], attempt_id=None, job_ids=[], evidence_scope='paired_statistics',
+                    method_facts={'paired_metrics': result}, artifact_observations=[],
+                    typed_scientific_facts_available=True, scientific_acceptance=False), producer['size']
+    finally:
+        files.close()
+
+
 def native_result_sources(state, evidence_root, answer=None, *, selected_steps=None):
     """Resolve current executor dossiers and proven local presentations."""
     if not evidence_root or not isinstance(state, dict): return []
@@ -381,6 +411,11 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                 continue
         if remaining <= 0 or len(sources) >= 16: break
         try:
+            if node.get('contract', {}).get('tool') == 'compare_paired_metrics':
+                source, size = _paired_source(state, step, root.parent, remaining)
+                sources.append(source)
+                remaining -= size
+                continue
             if node.get('contract', {}).get('tool') == 'run_analysis_sandbox':
                 from .sandbox_recipe import sandbox_review_source
                 verified = sandbox_review_source(root.parent, state, step, remaining)

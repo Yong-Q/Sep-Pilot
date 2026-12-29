@@ -102,6 +102,13 @@ SKILLS = {
     'membrane-design': _skill('COF 档案|COF档案|膜筛选|保留率|吸附比|扩散比|archive screen|逆向设计|反向设计|Frank-Wolfe|Frank–Wolfe|inverse design|去单 F|单 F 移除|种子|linker edit|Uni-MOF|UniMOF',
         'ml_membrane_design ml_membrane_surrogate ml_unimof_predict lookup_membrane_seed',
         _MEMBRANE_GUIDANCE),
+    'paired-comparison': _skill('配对比较|预测误差|配对误差|RMSE|MAE|paired comparison|prediction error',
+        'compare_paired_metrics',
+        'Align structures, gas, temperature, pressure, composition and measurement basis before comparing. '
+        'Keep missing rows in an outer join and use unique condition keys. Report paired coverage by gas. '
+        'Use an analyst DAG node for the numerical comparison. A gas label alone cannot identify '
+        'a pure or mixed feed. Preserve unknown experimental and simulation conditions as unknown. '
+        'A simulation reference is not experimental validation or membrane permeability.'),
     'machine-learning': _skill('机器学习|主动学习|模型训练|训练权重|不确定性采样|active learning|machine learning|训练模型|随机森林|random forest',
         'ml_template_plan ml_active_learning_plan ml_train ml_predict ml_active_learning ml_inspect_result ml_append_labels',
         'Establish label and feature provenance. Separate acquisition, actual label collection and retraining. Keep held-out evaluation independent.'),

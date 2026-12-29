@@ -622,6 +622,15 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                 'step_id':step_id,'parameter':'value','contract_code':'sandbox_literal_conversion','executed':False,
                 'next_action':'If converting a derived result, bind value to its required typed JSON property using input_bindings. If the user explicitly supplied an independent literal, preserve it and do not make that conversion depend on unrelated sandbox output.'})
         if node.get('tool') in {'run_analysis_sandbox', 'plot_result_code'}:
+            if arguments.get('guidance_files'):
+                from .result_guidance import sandbox_guidance
+                try:
+                    sandbox_guidance(arguments['guidance_files'])
+                except (OSError, ValueError, KeyError) as error:
+                    raise WorkflowContractError('sandbox guidance unavailable before dispatch', {
+                        'step_id': step_id, 'executed': False, 'contract_code': 'sandbox_guidance',
+                        'next_action': 'Use an exact discover_skills ID or verified result guidance path. '
+                                       'Omit optional guidance if unnecessary.'}) from error
             from .workflow_patch import _sandbox_inputs
             root = Path(conversation_root).resolve()
             for source in _sandbox_inputs(arguments):
@@ -850,6 +859,19 @@ def compile_workflow_changes(changes, registry, project_root, conversation_root,
             continue
         node, applied = materialize_safe_defaults(
             change["node"], registry, change["step_id"])
+        # A read-only consumer observes an upstream file, never republishes it.
+        # Normalize only an exact echo. Other claimed outputs need a producer.
+        if node.get("tool") == "compare_paired_metrics" and node.get("expected_outputs"):
+            from .output_contract import normalize_output
+            outputs = [normalize_output(value) for value in node['expected_outputs']]
+            if any(item['kind'] != 'file' or item['path'] != node['arguments'].get('data_csv')
+                   for item in outputs):
+                raise WorkflowContractError("Paired metrics are returned in the node receipt", {
+                    "step_id": change["step_id"],
+                    "next_action": "Use expected_outputs=[] and a sandbox export node for new files."})
+            node['expected_outputs'] = []
+            applied.append(dict(step_id=change['step_id'], tool=node['tool'], parameter='expected_outputs',
+                                value=[], source='readonly_input_echo'))
         # Do not reinterpret committed online/automatic nodes or explicit network requests.
         if node.get('tool') == 'run_analysis_sandbox' and 'network_access' not in node['arguments']:
             from .sandbox_planning_contract import local_data_export

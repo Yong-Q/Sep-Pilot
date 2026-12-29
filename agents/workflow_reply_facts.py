@@ -20,10 +20,25 @@ def _identity(value, limit=128):
     return value if isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_.+-]{1,'+str(limit)+'}',value) else None
 
 
+def tracked_plan(goal):
+    """Observation only. A local analysis has a plan even without cluster permission."""
+    if not isinstance(goal, dict):
+        return False
+    if goal.get('execution_authorized') is True:
+        return True
+    nodes = goal.get('approved_nodes')
+    from .recovery import is_submission
+    return (goal.get('execution_mode') in {'read_only', 'prepare_only'}
+            and isinstance(nodes, list) and 0 < len(nodes) <= 256
+            and all(isinstance(n, dict) and isinstance(n.get('tool'), str)
+                    and isinstance(n.get('arguments'), dict)
+                    and not is_submission(n['tool'], n['arguments']) for n in nodes))
+
+
 def current_task_status(state, *, username, conv_id, goal, evidence_root):
     """Project current approved scope only; caller supplies its authorized owner."""
     if (not isinstance(state,dict) or not isinstance(goal,dict) or not evidence_root
-            or goal.get('execution_authorized')is not True):
+            or not tracked_plan(goal)):
         return None
     root=Path(evidence_root).absolute()
     if (state.get('username'),state.get('conv_id'))!=(username,conv_id):return None

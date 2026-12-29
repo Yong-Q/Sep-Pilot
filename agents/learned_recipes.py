@@ -166,7 +166,8 @@ class RecipeLibrary:
             if (not self.is_current() or delivery.get("phase") != "published"
                     or delivery.get("review_status") != "verified" or not delivery.get("runtime_completed")
                     or delivery.get("username") != self.username or delivery.get("conv_id") != self.conv_id
-                    or not delivery.get("workflow_status", {}).get("complete")
+                    or not isinstance(delivery.get("workflow_status"), dict)
+                    or delivery["workflow_status"].get("complete") is not True
                     or not delivery.get("workflow_status_read_guard")
                     or not delivery.get("publication_id") or delivery.get("publication_id") != delivery.get("draft_id")):
                 return 0

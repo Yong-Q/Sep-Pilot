@@ -195,13 +195,21 @@ def covered_completion_notices(events, runtime, delivery):
     nodes = runtime.get('nodes') or {}
     if not nodes or any(n.get('status') != 'succeeded' for n in nodes.values()):
         return {}
-    # Only include reports where every producer is bound and other nodes
-    # merely read an artifact that is already in the verified source set.
+    # Every producer and numeric receipt must be bound. Remaining readers
+    # may only consume an artifact already covered by the delivery.
     paths = {path for path, _ in delivery['sources']}
     for key, node in nodes.items():
         contract = node.get('contract') or {}
         if key in bound:
-            if not bound[key] or bound[key] != node.get('token') or contract.get('tool') != 'run_analysis_sandbox':
+            if not bound[key] or bound[key] != node.get('token'):
+                return {}
+            if contract.get('tool') == 'compare_paired_metrics':
+                if (node.get('phase') != 'finish' or node.get('job_ids') or node.get('attempt_id')
+                        or node.get('tool_returned') is not True
+                        or (node.get('result_ref') or {}).get('evidence_path') not in paths
+                        or contract.get('arguments', {}).get('data_csv') not in paths):
+                    return {}
+            elif contract.get('tool') != 'run_analysis_sandbox':
                 return {}
         elif (contract.get('tool') not in {'read_file', 'read_scientific_document'}
               or not contract.get('depends_on') or not set(contract['depends_on']) <= bound.keys()
@@ -222,8 +230,20 @@ def covered_completion_notices(events, runtime, delivery):
                 continue
         elif event.get('kind') == 'supervisor_review':
             decision = payload.get('supervisor_decision') or {}
-            if (decision.get('next_action') != 'wait_existing' or decision.get('scientific_review')
-                    or payload.get('parent_event_id') != f'runtime:{workflow}:start:{version}'):
+            parent = payload.get('parent_event_id')
+            started = parent == f'runtime:{workflow}:start:{version}'
+            applied = (payload.get('initial_user_authorized') is True
+                       and payload.get('main_already_handling') is True
+                       and payload.get('workflow_id') == runtime.get('conv_id')
+                       and (payload.get('patch') or {}).get('new_version') == version
+                       and digest(payload.get('goal_contract')) == delivery.get('goal_sha256'))
+            waiting = started and decision.get('next_action') == 'wait_existing' and not decision.get('scientific_review')
+            verified = ((started or applied) and decision.get('next_action') == 'verified_complete'
+                        and not decision.get('suggested_changes')
+                        and (decision.get('scientific_review') or {}).get('passed') is True)
+            if verified and (not isinstance(parent, str) or event.get('event_id') != parent + ':review'):
+                continue
+            if not (waiting or verified):
                 continue
         else:
             continue
