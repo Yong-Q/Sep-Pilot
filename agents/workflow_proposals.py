@@ -147,3 +147,31 @@ def proposal_state(session,requested_version=None):
         'pending':({k:pending.get(k) for k in ['base_version','new_version','reason']} if pending else None),
         'withdrawn':[{'plan_version':(entry.get('patch')or{}).get('new_version'),'reason':str(entry.get('reason',''))[:500]}
                      for entry in withdrawn],'requested_plan_version':requested_version,'requested_status':status}
+
+
+def approval_summary(node):
+    """Show the scope of an analysis without embedding generated code in a prompt."""
+    args = node.get('arguments', {})
+    if node.get('tool') != 'run_analysis_sandbox':
+        return '；'.join(f'{k}={v}' for k, v in args.items() if k != 'resource_review_id')
+
+    def names(items, key):
+        labels = []
+        for item in items or []:
+            if isinstance(item, dict):
+                name = item.get(key) or item.get('input_id')
+                if name:
+                    labels.append(str(name).rsplit('/', 1)[-1])
+        return '、'.join(labels) or '无'
+
+    details = [
+        str(node.get('description') or '分析数据'),
+        '输入 ' + names(args.get('input_files'), 'path'),
+        '输出 ' + names(args.get('declared_outputs'), 'name'),
+        '请求联网' if args.get('network_access') else '离线运行',
+    ]
+    if args.get('timeout_seconds'):
+        details.append(f"时限 {args['timeout_seconds']} 秒")
+    if args.get('script'):
+        details.append('脚本摘要 SHA-256 ' + hashlib.sha256(args['script'].encode()).hexdigest()[:12])
+    return '；'.join(details)

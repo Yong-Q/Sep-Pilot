@@ -1818,8 +1818,9 @@ class Session:
         for change in changes:
             if change['operation']=='remove':diff_lines.append('移除节点：'+change['step_id'])
             else:
-                node=change['node'];args=node.get('arguments',{})
-                summary='；'.join(f'{key}={value}' for key,value in args.items() if key not in {'resource_review_id'})
+                from .workflow_proposals import approval_summary
+                node=change['node']
+                summary=approval_summary(node)
                 diff_lines.append(f"更新节点 {change['step_id']}：{node.get('agent')} → {node.get('tool')}；依赖：{', '.join(node.get('depends_on',[])) or '无'}\n参数：{summary}")
         prompt = (f'建议修补编排 v{current} → v{new_version}，尚未执行。\n原因：{reason}\n'
                   +'\n'.join(diff_lines)+'\n是否按这个安排继续？也可以直接说明希望改变的地方；无需使用特定回复词。')
