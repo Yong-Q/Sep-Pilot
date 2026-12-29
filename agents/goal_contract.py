@@ -283,6 +283,29 @@ def _authority_match_allowed(text,start):
     return not re.search(r'^\s*(?:请|帮我)?\s*(?:解释|说明|讨论|举例|介绍|为何|为什么|如何|是否|能否|这句话|提示词)|^\s*(?:explain|describe|discuss|why|how|whether)\b',clause,re.I)
 
 
+_ACTUAL_ACTION = re.compile(
+    r'(?:请(?:帮我)?|帮我)\s*实际\s*(?:执行|运行|提交|启动|计算|模拟)'
+)
+_ACTION_HOLD = re.compile(
+    r'暂停|暂缓|先别|先不|不要提交|禁止提交|未授权|不授权|未经|待命|暂不|别提交|'
+    r'(?:确认|审核|批准|同意)(?:之后|以后|后|之前|前|再|才)|'
+    r'(?:先|需|须|等|待|经)(?:我|用户)?(?:确认|审核|批准|同意)|'
+    r'(?:只|仅)(?:要|需)?(?:给|制定|做|写)?(?:方案|计划|脚本|建议)|'
+    r'示例|例如|举例|引用|原话|这句话|提示词|假设(?:我|你|用户)'
+)
+
+
+def _explicit_actual_action(text, match):
+    """Only a direct, unconditional imperative may start a real workflow."""
+    before = re.split(r'[。；;!?！？\n]', text[:match.start()])[-1]
+    clause = re.split(r'[。；;！!\n]', text[match.end():])[0]
+    if (before.strip() or _ACTION_HOLD.search(text) or not clause.strip()
+            or _CONDITIONAL.search(clause)
+            or re.search(r'[?？]|是否|可否|能否|什么|怎么|如何|含义|解释|讨论|可以吗|吗|的话', clause)):
+        return False
+    return True
+
+
 def _natural_action_matches(text):
     patterns=(
         r'实际做出来(?=\s*(?:[，,。；;!！\n]|$))',
@@ -314,6 +337,8 @@ def explicitly_authorizes_execution(text: str) -> bool:
     low = _authority_text(text)
     if prohibits_submission(text) or _ENGLISH_HOLD.search(low):return False
     matches=_natural_action_matches(low)+[match for phrase in _DIRECT_EXECUTE for match in re.finditer(re.escape(phrase),low)]
+    if any(_explicit_actual_action(low,m) for m in _ACTUAL_ACTION.finditer(low)):
+        return True
     if any(_authority_match_allowed(low,match.start())for match in matches):
         return True
     return any(_authority_match_allowed(low,match.start())for match in re.finditer(
