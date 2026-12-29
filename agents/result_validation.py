@@ -453,6 +453,10 @@ def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any]
         from .pore_facts import inspect_pore
         try:
             pore = inspect_pore(owned_root, root, arguments, node['result'])
+        except BlockingIOError:
+            # A retryable shared-file read must not create an immutable
+            # negative receipt for this attempt.
+            raise
         except (OSError, ValueError, IndexError, TypeError, KeyError, csv.Error) as error:
             return dict(counts=dict(attempted=1, succeeded=0, failed=1), success_ratio=0,
                         required_success_ratio=1, successful_artifacts=[], method_facts={},
@@ -614,7 +618,7 @@ def _identity(node: dict[str, Any], attempt_id: str, inventory: dict[str, Any]) 
     if (node.get('contract') or {}).get('tool') in {'run_gcmc_batch', 'run_gcmc_isotherm'}:
         payload['gcmc_sampling_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_pore_analysis':
-        payload['pore_evidence_version'] = 1
+        payload['pore_evidence_version'] = 2
     if (node.get('contract') or {}).get('tool') == 'run_cdft':
         payload['cdft_completion_policy_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_md_optimize':

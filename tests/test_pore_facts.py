@@ -91,3 +91,35 @@ def test_csv_schema_and_repair_expose_the_same_native_units():
         assert key in full and key in description
     assert 'POAV_cm^3/g' in full and 'POAV_cm^3/g' in description
     assert 'pore_vol_cm3_g' not in short
+
+
+def test_pore_marker_shares_the_read_deadline(tmp_path, monkeypatch):
+    from agents import workload_budget
+    work = tmp_path / 'work'
+    raw = work / 'output' / 'A'
+    raw.mkdir(parents=True)
+    table = tmp_path / 'table.csv'
+    paths = []
+
+    def capture(root, batch):
+        paths.extend(batch)
+        raise BlockingIOError('pending marker')
+
+    monkeypatch.setattr(workload_budget, 'recall_observations', capture)
+    with pytest.raises(BlockingIOError):
+        inspect_pore(tmp_path, work, {'output_csv': str(table)}, dict(
+            output_csv=str(table), work_dir=str(work), n_mofs=1, zeo_command_sha256='b'*64))
+    assert {work/'job.done', work/'submit.sh', table, raw/'A.sa', raw/'A.volpo'} <= set(paths)
+
+
+def test_transient_pore_read_is_not_an_immutable_failure(tmp_path, monkeypatch):
+    from agents import pore_facts, result_validation
+
+    def locked(*args):
+        raise BlockingIOError('pending marker')
+
+    monkeypatch.setattr(pore_facts, 'inspect_pore', locked)
+    node = dict(contract=dict(tool='run_pore_analysis'), result=dict(n_mofs=2))
+    with pytest.raises(BlockingIOError):
+        result_validation._profile_results(node, tmp_path, {}, [], result_validation.ValidationLimits(),
+                                           owned_root=tmp_path)

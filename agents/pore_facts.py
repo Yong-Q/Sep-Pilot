@@ -65,6 +65,10 @@ def inspect_pore(root, work, arguments, result):
     from .workload_budget import _owned_fd, recall_observations
     import os
     paths = [path]
+    if 'zeo_command_sha256' in result:
+        # The last writer on a compute node is often the completion marker.
+        # Ask for its lease at the same time as the native observations.
+        paths.extend((work / 'job.done', work / 'submit.sh'))
     if 0 < result['n_mofs'] <= 128:
         directory = work / 'output'
         try:

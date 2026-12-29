@@ -289,7 +289,11 @@ def submit_pore_analysis(
         "",
         "echo 'Pore analysis completed'",
         # 完成标记：SLURM 会计禁用时 check_job_status 也能识别
-        f'echo "$SLURM_JOB_ID" > "{work_dir}/job.done"',
+        # Publish a closed file, never an empty or partially written marker.
+        'marker=$(mktemp "$WORK/.job.done.XXXXXXXX")',
+        'echo "$SLURM_JOB_ID" > "$marker"',
+        'ln -T "$marker" "$WORK/job.done"',
+        'unlink "$marker"',
     ])
 
     try:
