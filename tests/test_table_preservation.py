@@ -185,3 +185,18 @@ Path('/output/rank.json').write_text(json.dumps(order))
     else:
         with pytest.raises(ValueError):
             _table_labels(args,{'/inputs/t.csv'},{'/output/rank.json'})
+
+
+@pytest.mark.parametrize('expression,expected',[
+    ("Path('/inputs', tag + '.csv')",'/inputs/one.csv'),
+    ("Path('/inputs') / f'{tag}.csv'",'/inputs/one.csv'),
+    ("'/inputs/' + tag + '.csv'",'/inputs/one.csv'),
+    ("Path('/inputs', dynamic(tag))",None),
+    ("Path('/inputs', '../one.csv')",None),
+    ("Path('/inputs', '/output/one.csv')",None),
+    ("f'{tag:>5}'",None),
+])
+def test_static_mount_path_construction(expression,expected):
+    import ast
+    from agents.csv_export_edit import _static_mount
+    assert _static_mount(ast.parse(expression,mode='eval').body,'tag','one')==expected

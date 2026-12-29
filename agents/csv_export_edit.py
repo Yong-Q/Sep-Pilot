@@ -302,6 +302,47 @@ def _preserved_value_methods(tree, unchanged):
     return safe
 
 
+def _static_mount(expr, parameter, argument, depth=0):
+    """Resolve only literal sandbox paths, never evaluate user code."""
+    from pathlib import PurePosixPath
+    if depth > 12:
+        return None
+    def part(child):
+        return _static_mount(child, parameter, argument, depth + 1)
+    if isinstance(expr, ast.Constant) and type(expr.value) is str:
+        return expr.value
+    if isinstance(expr, ast.Name) and expr.id == parameter:
+        return argument
+    if isinstance(expr, ast.JoinedStr):
+        parts = []
+        for value in expr.values:
+            if isinstance(value, ast.FormattedValue):
+                if value.conversion != -1 or value.format_spec:
+                    return None
+                value = value.value
+            text = part(value)
+            if text is None:
+                return None
+            parts.append(text)
+        return ''.join(parts)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Div)):
+        lhs, rhs = part(expr.left), part(expr.right)
+        if lhs is None or rhs is None:
+            return None
+        if isinstance(expr.op, ast.Add):
+            return lhs + rhs
+        fragments = [lhs,rhs]
+    elif (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+          and expr.func.id in ('Path','PurePosixPath') and expr.args and not expr.keywords):
+        fragments = [part(x) for x in expr.args]
+    else:
+        return None
+    if (not all(fragments) or any(PurePosixPath(f).is_absolute() for f in fragments[1:])
+            or any('..' in PurePosixPath(f).parts for f in fragments)):
+        return None
+    return str(PurePosixPath(*fragments))
+
+
 def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     """Conservative script eligibility, independent of sandbox enforcement."""
     from .sandbox_planning_contract import local_data_export
@@ -359,25 +400,11 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
                 operand = call.func.value
             else:
                 continue
-            if (isinstance(operand, ast.Call) and isinstance(operand.func, ast.Name)
-                    and operand.func.id == 'Path' and len(operand.args) == 1 and not operand.keywords):
-                operand = operand.args[0]
-            resolved = {n.args[0].value for n in calls}
-            if isinstance(operand, ast.JoinedStr):
-                # Only interpolate the one direct, unmodified helper parameter.
-                # Every expanded path must equal an approved mount.
-                if not all((isinstance(v, ast.Constant) and isinstance(v.value, str))
-                           or (isinstance(v, ast.FormattedValue) and isinstance(v.value, ast.Name)
-                               and v.value.id == parameter and v.conversion == -1 and not v.format_spec)
-                           for v in operand.values):
-                    continue
-                resolved = {''.join(v.value if isinstance(v, ast.Constant) else value
-                                    for v in operand.values) for value in resolved}
-                if resolved <= inputs:
-                    path_fragments.update(id(v) for v in operand.values if isinstance(v, ast.Constant))
-            elif not isinstance(operand, ast.Name) or operand.id != parameter:
+            if not any(isinstance(n, ast.Name) and n.id == parameter for n in ast.walk(operand)):
                 continue
+            resolved = {_static_mount(operand, parameter, n.args[0].value) for n in calls}
             if resolved <= inputs:
+                path_fragments.update(id(v) for v in ast.walk(operand) if isinstance(v, ast.Constant))
                 helper_paths[id(call)] = resolved
                 if fn.name in unchanged_readers:
                     # Permit unchanged *data* diagnostics in a verified CSV
