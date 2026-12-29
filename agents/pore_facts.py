@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from .ml_dataset import read_owned
+from .pore_schema import COLUMNS_BY_MODE
 
 
 def _dispatch_evidence(root, work, arguments, result, diameters):
@@ -35,7 +36,9 @@ def _dispatch_evidence(root, work, arguments, result, diameters):
         if (len(probes) != 1 or float(probes[0]) != arguments.get('probe_radius', 1.525)
                 or samples != [str(arguments.get('n_samples', 5000))]):
             raise ValueError('Zeo++ submitted sampling conditions differ from plan')
-        flags += ' -sa "$PROBE" "$PROBE" "$NSAMP" -volpo "$PROBE" "$PROBE" "$NSAMP"'
+        flags += ' -sa "$PROBE" "$PROBE" "$NSAMP"'
+        if arguments.get("properties", "all") == "all":
+            flags += ' -volpo "$PROBE" "$PROBE" "$NSAMP"'
         evidence['channel_radius_A'] = float(probes[0])
     invocations = [line.strip() for line in text.splitlines() if '"$ZEO"' in line]
     expected = '( cd "$d" && "$ZEO" ' + flags + ' "${stem}.cif" > zeopp.log 2>&1 )'
@@ -47,9 +50,12 @@ def _dispatch_evidence(root, work, arguments, result, diameters):
 def inspect_pore(root, work, arguments, result):
     root, work = Path(root), Path(work)
     properties = arguments.get('properties','all')
-    if properties not in ('all','diameters') or result.get('properties','all') != properties:
+    if properties not in COLUMNS_BY_MODE or result.get('properties','all') != properties:
         raise ValueError('Zeo++ property selection differs from dispatch')
     diameters = properties == 'diameters'
+    if properties == 'surface' and not result.get('zeo_command_sha256'):
+        raise ValueError('Surface sampling requires a bound Zeo++ command')
+    suffixes = {'diameters': ('res',), 'surface': ('res', 'sa'), 'all': ('res', 'sa', 'volpo')}[properties]
     path = Path(arguments['output_csv'])
     if not path.is_absolute() or str(path) != result.get('output_csv') or str(work) != result.get('work_dir'):
         raise ValueError('Zeo++ CSV or attempt directory differs from dispatch')
@@ -72,8 +78,8 @@ def inspect_pore(root, work, arguments, result):
                         if index >= 128:
                             break
                         if entry.is_dir(follow_symlinks=False):
-                            paths.extend(directory / entry.name / (entry.name + suffix)
-                                         for suffix in (('.res',) if diameters else ('.res', '.sa', '.volpo')))
+                            paths.extend(directory / entry.name / (entry.name + '.' + suffix)
+                                         for suffix in suffixes)
             finally:
                 os.close(fd)
     recall_observations(root, paths)
@@ -89,12 +95,12 @@ def inspect_pore(root, work, arguments, result):
         if not name or Path(name).name != name or name in {'.', '..'} or name in seen:
             raise ValueError('Invalid or duplicate Zeo++ material')
         seen.add(name)
-        if diameters and set(row) != {'cif_name','di_A','df_A','dif_A'}:
-            raise ValueError('Unexpected columns in diameter-only result')
+        if properties != 'all' and set(row) != set(COLUMNS_BY_MODE[properties]):
+            raise ValueError('Unexpected columns in selected Zeo++ result')
         for suffix, fields in [('res', {'di_A':1, 'df_A':2, 'dif_A':3}),
                                ('sa', {'density_g_cm3':5, 'vsa_m2_cm3':9, 'gsa_m2_g':11}),
                                ('volpo', {'void_fraction':9, 'pore_vol_cm3_g':11})]:
-            if diameters and suffix != 'res':
+            if suffix not in suffixes:
                 continue
             raw, fact = read_owned(root, work/'output'/name/(name+'.'+suffix), limit=1024**2)
             lines = raw.decode().splitlines()

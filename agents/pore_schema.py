@@ -12,6 +12,8 @@ FIELDS = {
 }
 PORE_COLUMNS = tuple(FIELDS)
 DIAMETERS = PORE_COLUMNS[:4]
+SURFACE = PORE_COLUMNS[:7]
+COLUMNS_BY_MODE = {'all': PORE_COLUMNS, 'diameters': DIAMETERS, 'surface': SURFACE}
 
 
 def description(columns=PORE_COLUMNS):

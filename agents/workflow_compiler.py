@@ -716,9 +716,9 @@ def compile_dataflow_bindings(changes, registry, project_root, conversation_root
                         if (upstream.get('tool') != 'run_pore_analysis'
                                 or upstream.get('arguments', {}).get('output_csv') != str(path)):
                             continue
-                        from .pore_schema import DIAMETERS, PORE_COLUMNS, description
-                        columns = (DIAMETERS if upstream.get('arguments', {}).get('properties') == 'diameters'
-                                   else PORE_COLUMNS)
+                        from .pore_schema import COLUMNS_BY_MODE, description
+                        mode = upstream.get('arguments', {}).get('properties', 'all')
+                        columns = COLUMNS_BY_MODE.get(mode, ())
                         if not set(source['units']).issubset(columns):
                             raise WorkflowContractError('CSV units reference unknown producer columns', {
                                 'step_id': step_id, 'executed': False, 'contract_code': 'sandbox_csv_units',

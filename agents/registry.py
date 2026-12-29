@@ -387,8 +387,9 @@ class ToolRegistry:
         result={'ok': True, 'read_only': True, **copy.deepcopy(tool.to_claude_schema()),
                 'note': 'Schema discovery is not permission to execute; assigned agent capability and argument guards still apply.'}
         if name == 'run_pore_analysis':
-            result['output_csv_columns'] = dict(all=dict(pore_schema.FIELDS),
-                diameters={k: pore_schema.FIELDS[k] for k in pore_schema.DIAMETERS})
+            result['output_csv_columns'] = {
+                mode: {key: pore_schema.FIELDS[key] for key in columns}
+                for mode, columns in pore_schema.COLUMNS_BY_MODE.items()}
         if name in {'run_bash','write_file'} and self.get('run_analysis_sandbox'):
             alternate=self.get('run_analysis_sandbox')
             result['related_capabilities']=[{'name':alternate.name,'description':alternate.description,
@@ -3372,11 +3373,11 @@ _SCHEMAS = {
                 "memory_mb": {"type":"integer","minimum":64},
                 "cpus_per_task": {"type":"integer","minimum":1},
                 "walltime": {"type":"string","pattern":"^(?:[0-9]+-)?[0-9]+:[0-5][0-9]:[0-5][0-9]$"},
-                "properties": {"type":"string", "enum":["diameters","all"],
-                    "description":"Choose diameters for LCD, PLD or Dif and calculations using only these diameters. Runs -ha -res alone without sampling. Choose all (default) for any surface, density, accessible volume or void fraction request."},
+                "properties": {"type":"string", "enum":["diameters","surface","all"],
+                    "description":"Choose diameters for LCD, PLD or Dif and calculations using only these diameters. Runs -ha -res alone without sampling. Choose surface for area and density, including combinations with diameters. It runs -ha -res -sa without volume sampling. Choose all (default) when pore volume or void fraction is needed."},
                 "probe_radius": {"type": "number", "description": "探针半径 Å（默认1.525=He；CO2 用 1.65）"},
                 "n_samples": {"type": "integer", "description": "MC 采样数（默认 5000）"},
-                "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）。diameters 只含前四列。all 完整列名和单位为 " + pore_schema.description()},
+                "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）。diameters 只含前四列，surface 只含前七列。all 完整列名和单位为 " + pore_schema.description()},
             },
         },
     },

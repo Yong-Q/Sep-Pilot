@@ -148,3 +148,40 @@ def test_zeo_dispatch_confirms_conditions_and_rejects_changed_script(prepared, t
     script.write_text(script.read_text().replace('-ha ', ''))
     with pytest.raises(ValueError, match='changed'):
         inspect()
+
+
+def test_area_without_volume_requires_an_exact_sampling_receipt(prepared, tmp_path, monkeypatch):
+    from agents.pore_facts import inspect_pore
+    from agents.slurm import render_sbatch_script
+    module, inputs, requests = prepared
+    work = tmp_path / 'work'
+    binary = tmp_path / 'network'
+    binary.write_text("""#!/bin/bash
+set -eu
+[[ "$*" == "-ha -res -sa 1.4 1.4 3000 "* ]] || exit 1
+name=${7%.cif}
+echo "$name 5 4 3" > "$name.res"
+echo "@ $name.sa Unitcell_volume: 900 Density: 0.5 ASA_A^2: 310 ASA_m^2/cm^3: 123 ASA_m^2/g: 246" > "$name.sa"
+""")
+    binary.chmod(0o700)
+    monkeypatch.setattr(module, 'find_zeopp', lambda: str(binary))
+
+    def submit(**kwargs):
+        script = work / 'submit.sh'
+        script.write_text(render_sbatch_script(**kwargs))
+        subprocess.run(['bash', '-c', kwargs['command']], check=True, timeout=10,
+                       env={**os.environ, 'SLURM_JOB_ID': '72'})
+        return dict(submitted=True, job_id='72', script=str(script))
+
+    monkeypatch.setattr('agents.slurm.submit_and_return', submit)
+    args = dict(probe_radius=1.4, n_samples=3000, properties='surface',
+                output_csv=str(work / 'pore.csv'))
+    result = module.submit_pore_analysis(cif_dir=str(inputs), work_dir=str(work), **args)
+    facts = inspect_pore(tmp_path, work, args, result)
+    assert len(facts['raw_sources']) == 16
+    assert facts['dispatch']['channel_radius_A'] == 1.4
+    assert all(r.gsa == 246 and r.void_fraction is None for r in module.read_csv(args['output_csv']))
+    with pytest.raises(ValueError, match='conditions'):
+        inspect_pore(tmp_path, work, dict(args, n_samples=4000), result)
+    with pytest.raises(ValueError, match='bound'):
+        inspect_pore(tmp_path, work, args, dict(result, zeo_command_sha256=None))

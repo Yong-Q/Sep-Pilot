@@ -164,7 +164,7 @@ def submit_pore_analysis(
     -------
     dict: submitted, job_id, work_dir, output_csv, n_mofs, status, message
     """
-    if properties not in ('all','diameters'):
+    if properties not in COLUMNS_BY_MODE:
         raise ValueError('Unsupported Zeo++ property set')
     diameters_only = properties == 'diameters'
     if bool(cif_path) == bool(cif_dir):
@@ -243,7 +243,9 @@ def submit_pore_analysis(
 
     zeo_flags = '-ha -res'
     if not diameters_only:
-        zeo_flags += ' -sa "$PROBE" "$PROBE" "$NSAMP" -volpo "$PROBE" "$PROBE" "$NSAMP"'
+        zeo_flags += ' -sa "$PROBE" "$PROBE" "$NSAMP"'
+        if properties == "all":
+            zeo_flags += ' -volpo "$PROBE" "$PROBE" "$NSAMP"'
     command = "\n".join([
         "#!/bin/bash",
         "set -euo pipefail",
@@ -324,7 +326,7 @@ def submit_pore_analysis(
 
 
 # 自包含的 CSV 收集脚本（解析 .res/.sa/.volpo）
-from agents.pore_schema import PORE_COLUMNS
+from agents.pore_schema import COLUMNS_BY_MODE, PORE_COLUMNS
 _COLLECT_CSV_PY = r'''
 import os, sys, glob
 
@@ -373,17 +375,20 @@ for res in sorted(glob.glob(os.path.join(OUT, "*", "*.res"))):
         rows.append(",".join([stem, f(di), f(df), f(dif)]))
         continue
     dens, vsa, gsa = parse_sa(os.path.join(OUT, stem, stem + ".sa"))
+    if os.environ.get("ZEO_PROPERTIES") == "surface":
+        rows.append(",".join([stem, f(di), f(df), f(dif), f(dens), f(vsa), f(gsa)]))
+        continue
     vf, pv = parse_volpo(os.path.join(OUT, stem, stem + ".volpo"))
     rows.append(",".join([stem, f(di), f(df), f(dif), f(dens), f(vsa), f(gsa), f(pv), f(vf)]))
 
 header = "__PORE_HEADER__"
-if diameters_only:
-    header = ",".join(header.split(",")[:4])
+header = ",".join(header.split(",")[:__COLUMN_COUNTS__.get(os.environ.get("ZEO_PROPERTIES"))])
 os.makedirs(os.path.dirname(CSV), exist_ok=True)
 with open(CSV, "w") as fh:
     fh.write(header + "\n" + "\n".join(rows) + "\n" if rows else header + "\n")
 print(f"Wrote {len(rows)} rows -> {CSV}")
-'''.replace('__PORE_HEADER__', ','.join(PORE_COLUMNS))
+'''.replace('__PORE_HEADER__', ','.join(PORE_COLUMNS)).replace(
+    '__COLUMN_COUNTS__', repr({mode: len(cols) for mode, cols in COLUMNS_BY_MODE.items()}))
 
 
 # ── 解析辅助（供外部/测试直接读取已算好的输出）──────────────────────────
@@ -440,8 +445,8 @@ def read_csv(path: str) -> List[StructuralProperties]:
         header = fh.readline()
         for line in fh:
             p = line.rstrip("\n").split(",")
-            if len(p) == 4 and header.strip().split(',') == list(PORE_COLUMNS[:4]):
-                p.extend([''] * 5)
+            if tuple(header.strip().split(',')) in COLUMNS_BY_MODE.values() and len(p) == len(header.strip().split(',')):
+                p.extend([''] * (len(PORE_COLUMNS) - len(p)))
             if len(p) < 9:
                 continue
             r = StructuralProperties(cif_name=p[0])
