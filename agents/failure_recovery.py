@@ -95,7 +95,8 @@ def diagnostic_revision(tool):
     Reloading a genuinely changed inspector creates a new diagnostic epoch.
     """
     from . import registry,result_validation,output_contract,installations
-    functions=[registry._exec_diagnose_job,installations.inspect_installation,
+    from .job_progress import cleanup_advisory, receipt_logs
+    functions=[registry._exec_diagnose_job,cleanup_advisory,receipt_logs,installations.inspect_installation,
         result_validation._profile_results,output_contract.artifact_is_valid]
     from .membrane import ADAPTERS
     if tool in ADAPTERS:
@@ -372,6 +373,12 @@ class FailureRecovery:
             'failure_recovery':{'incident_id':incident['incident_id'],'epoch':incident['epoch'],'revision':revision,
                 'stage':stage,'role':role,'evidence_call_ids':list(evidence_call_ids),'retry_granted':False,
                 'preserve_pending_scientific_question':True,'preserve_scientific_goal':True}}
+        if stage == 'blocked' and (incident.get('repair_plan') or {}).get('blocked_reason') == 'scheduler_cleanup_failure':
+            payload['failure_recovery']['reason'] = 'scheduler_cleanup_failure'
+            payload['failure_recovery']['job_ids'] = incident['job_ids']
+            payload['instruction'] = ('Report the scheduler time limit and failure to stop processes. '
+                                      'Keep prior results as partial and check node health. '
+                                      'No solver failure is established. No resubmission or source edit.')
         state.setdefault('outbox',{}).setdefault(event_id,{'event_id':event_id,'kind':'worker_failure_recovery',
             'payload':payload,'sent':False})
         return event_id
@@ -439,6 +446,10 @@ class FailureRecovery:
                     records.append({'call_id':call_id,'tool':command['tool'],'params':copy.deepcopy(command['arguments']),
                         'evidence_path':fact['path'],'sha256':fact['sha256'],'checkpoint_path':witness['path'],
                         'result_sha256':live[0]['result_sha256'],'failed':call.get('failed')is True})
+                    from .job_progress import cleanup_advisory
+                    advisory = cleanup_advisory(raw)
+                    if advisory and advisory['job_id'] in ticket['job_ids']:
+                        native_facts.append(advisory)
                     facts=raw.get('native_failure_facts')
                     if isinstance(facts,dict):native_facts.append({key:facts.get(key)for key in ('kind','proof_sha256','counts','advisor')})
                 finally:files.close()
@@ -691,6 +702,10 @@ class FailureRecovery:
                 incident['repair_plan']={'planning_only':True,'proposal':proposal,'evidence':records,
                     'repair_applied':False,'repair_verified':False,'retry_granted':False,
                     'blocked_reason':None if proposed else 'no_verified_repair_execution_proposal'}
+                if (not proposed and outcome.get('reason') == 'scheduler_cleanup_failure'
+                        and any(f.get('kind') == 'scheduler_cleanup_failure'
+                                for f in ticket.get('last_result',{}).get('native_failure_facts', []))):
+                    incident['repair_plan']['blocked_reason'] = 'scheduler_cleanup_failure'
                 if worker:
                     incident['repair_plan']['membrane_failure'] = worker
                 next_stage='patch'if proposed else 'blocked'

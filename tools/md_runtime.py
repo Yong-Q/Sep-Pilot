@@ -24,6 +24,39 @@ def _executable(value):
     return resolved
 
 
+def _mpi_preflight(launcher, env, *, slurm_lib=Path('/opt/slurm/lib')):
+    """Probe the configured Hydra launcher on the worker before conversion.
+
+    Custom wrappers may have side effects and no --version mode. Only probe
+    the native Hydra executable. Never substitute a different MPI or ABI.
+    """
+    binary = Path(launcher).resolve()
+    if binary.name != 'mpiexec.hydra':
+        return {'status': 'custom_launcher', 'checked': False}
+    def check():
+        return subprocess.run([launcher, '--version'], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30)
+    reply = check()
+    facts = {'checked': True, 'launcher': str(launcher), 'status': 'ready'}
+    if reply.returncode:
+        match = re.search(r'\b(libslurm\.so\.\d+): cannot open shared object file', reply.stderr)
+        if not match:
+            raise RuntimeError('MPI preflight failed before interface startup: ' + reply.stderr[:320])
+        library = slurm_lib / match[1]
+        resolved = library.resolve()
+        if (resolved.parent != slurm_lib or not resolved.is_file()
+                or not resolved.name.startswith(match[1] + '.') and resolved.name != match[1]
+                or any(path.stat().st_uid != 0 or path.stat().st_mode & 0o022
+                       for path in (resolved, *resolved.parents))):
+            raise RuntimeError('MPI preflight needs a trusted installation of ' + match[1])
+        env['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, (env.get('LD_LIBRARY_PATH'),str(slurm_lib))))
+        reply = check()
+        if reply.returncode:
+            raise RuntimeError('MPI preflight still failed after locating ' + match[1] + ': ' + reply.stderr[:320])
+        facts.update(restored_dependency=match[1], library_dir=str(slurm_lib))
+    return facts
+
+
 def _quoted(path):
     value = str(path)
     if any(char in value for char in ('"', '\n', '\r')):
@@ -142,6 +175,7 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
             inherited = environment.get('LD_LIBRARY_PATH', '')
             environment['LD_LIBRARY_PATH'] = inherited + (':' if inherited else '') + library_path
         work.mkdir(parents=True, exist_ok=True)
+        result['mpi_preflight'] = _mpi_preflight(mpi, environment)
         stage = work / 'interface'; stage.mkdir(exist_ok=True)
         native_dir = work / ('md_data' if mode == 'md' else 'opt_data'); native_dir.mkdir(exist_ok=True)
         log_dir = work / 'log'; log_dir.mkdir(exist_ok=True)

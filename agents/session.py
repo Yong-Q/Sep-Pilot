@@ -2216,6 +2216,26 @@ class Session:
         if (event.get('kind') != 'worker_failure_recovery' or stage.get('stage') != 'repair'
                 or stage.get('role') != 'repair_planner' or not stage.get('incident_id')):
             raise ValueError('repair stage requires a native failure-recovery incident')
+        facts = ((event.get('payload') or {}).get('diagnosis') or {}).get('native_failure_facts') or []
+        cleanup = [f for f in facts if isinstance(f,dict) and f.get('kind') == 'scheduler_cleanup_failure']
+        if cleanup:
+            # Recheck the scheduler receipt in the repair role's own scope.
+            # A stale event can only stop a proposal, never authorize one.
+            from .job_progress import cleanup_advisory
+            if self._interrupt_requested():
+                raise ValueError('repair stage interrupted before receipt check')
+            job_id = cleanup[0].get('job_id')
+            if isinstance(job_id,str) and job_id.isdigit():
+                args = {'job_id':job_id}
+                raw = self.registry.execute_dict('diagnose_job', args)
+                confirmed = cleanup_advisory(raw) == cleanup[0]
+                self.memory.record_tool_call('patcher','diagnose_job',args,
+                    json.dumps(raw,ensure_ascii=False,default=str),failed=not confirmed)
+                self._checkpoint('failure_repair_scheduler_evidence')
+                return {'status':'blocked','reason':'scheduler_cleanup_failure' if confirmed else 'scheduler_evidence_changed',
+                        'repair_applied':False,'repair_verified':False,'retry_granted':False,
+                        'scientific_acceptance':False,'tool_calls_used':1,
+                        'evidence_call_ids':[self.memory.tool_call_log[-1]['call_id']]}
         allowed = frozenset({'read_file', 'grep_search', 'inspect_path', 'get_tool_schema', 'lookup_membrane_seed',
             'inspect_runtime', 'diagnose_job', 'check_job', 'run_project_regressions',
             'build_project_frontend'})

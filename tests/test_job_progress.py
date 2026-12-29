@@ -114,10 +114,85 @@ def test_cdft_diagnosis_uses_local_receipt_not_default_remote(tmp_path, monkeypa
 
 def test_unavailable_node_overrides_stale_mixed_state_and_preserves_privacy():
     from agents.node_inventory import parse_sinfo, _attach_node_facts, candidates
-    nodes = parse_sinfo('n1|debug|mix|2/6/0/8|16384')
-    inventory = dict(verified=True, stale=False, policy=dict(excluded_nodes=[], allowed_states=['mix']),nodes=nodes)
+
+    nodes = parse_sinfo("n1|debug|mix|2/6/0/8|16384")
+    inventory = dict(
+        verified=True,
+        stale=False,
+        policy=dict(excluded_nodes=[], allowed_states=["mix"]),
+        nodes=nodes,
+    )
     assert candidates(inventory)
-    _attach_node_facts(nodes,'NodeName=n1 State=MIXED+COMPLETING+DRAIN Reason=Kill task failed (JobId=123456 StepId=batch) RealMemory=16384 AllocMem=2048')
-    assert nodes['n1']['health_issue']=='task_cleanup_failed'
-    assert '123456' not in str(nodes)
-    assert not candidates(inventory) and not candidates(inventory,for_queue=True)
+    _attach_node_facts(
+        nodes,
+        "NodeName=n1 State=MIXED+COMPLETING+DRAIN Reason=Kill task failed (JobId=123456 StepId=batch) RealMemory=16384 AllocMem=2048",
+    )
+    assert nodes["n1"]["health_issue"] == "task_cleanup_failed"
+    assert "123456" not in str(nodes)
+    assert not candidates(inventory) and not candidates(inventory, for_queue=True)
+
+
+def test_repair_actor_rechecks_cleanup_failure_without_planning_code_edits():
+    from agents.session import Session
+
+    raw = dict(
+        job_id="41",
+        terminal=True,
+        failed=True,
+        state="TIMEOUT",
+        state_source="durable_jobwatch_receipt",
+        stderr_tail="JOB NOT ENDING WITH SIGNALS",
+        diagnosis=dict(kind="scheduler_cleanup_failure"),
+    )
+    event = dict(
+        kind="worker_failure_recovery",
+        payload=dict(
+            failure_recovery=dict(
+                stage="repair", role="repair_planner", incident_id="i"
+            ),
+            diagnosis=dict(native_failure_facts=[job_progress.cleanup_advisory(raw)]),
+        ),
+    )
+    log = []
+
+    def inspect(tool, args):
+        assert tool == "diagnose_job" and args == {"job_id": "41"}
+        return raw
+
+    def record(role, tool, args, payload, failed):
+        assert role == "patcher"
+        log.append(dict(call_id="receipt", failed=failed))
+
+    actor = SimpleNamespace(
+        registry=SimpleNamespace(execute_dict=inspect),
+        memory=SimpleNamespace(tool_call_log=log, record_tool_call=record),
+        _interrupt_requested=lambda: False,
+        _checkpoint=lambda *_: None,
+    )
+    result = Session.run_failure_repair_stage(actor, event)
+    assert (
+        result["reason"] == "scheduler_cleanup_failure" and not result["retry_granted"]
+    )
+    assert len(log) == 1 and not log[0]["failed"]
+    raw["terminal"] = False
+    stale = Session.run_failure_repair_stage(actor, event)
+    assert stale["reason"] == "scheduler_evidence_changed" and log[-1]["failed"]
+
+
+def test_stalled_after_initial_cpu_use_alerts_without_declaring_failure():
+    job = dict(job_id="42")
+    sample = {"42": dict(batch_cpu_seconds=2)}
+    for stamp in (100, 160, 220):
+        job_progress.observe(
+            job, dict(status="RUNNING", raw_status="R", elapsed="40:00"), sample, stamp
+        )
+    assert job["progress_warning"]["kind"] == "low_batch_cpu"
+    assert job["progress_warning"]["terminal"] is False
+    assert "2 秒" in job["progress_warning"]["reason"]
+    job_progress.observe(
+        job,
+        dict(status="RUNNING", raw_status="R", elapsed="41:00"),
+        {"42": dict(batch_cpu_seconds=35)},
+        280,
+    )
+    assert not job.get("progress_warning")

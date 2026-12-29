@@ -138,7 +138,9 @@ The distribution provides interfaces and workflow code. Users or deployers insta
 }
 ```
 
-**MD uses your installed LAMMPS and MPI**: set their executable locations in this configuration; LAMMPS is not bundled with the project. The MD Python environment also needs ASE. If additional dynamic libraries are required, set `software.lammps_library_path`. For cluster submissions, compute nodes must be able to access the selected programs, inputs, and working directory. Install and check other tools according to their deployment configuration.
+**MD uses your installed LAMMPS and MPI.** Set their executable locations in this configuration. The MD Python environment also needs ASE. If additional dynamic libraries are required, set `software.lammps_library_path`. For cluster submissions, compute nodes must be able to access the selected programs, inputs, and working directory. Install and check other tools according to their deployment configuration.
+
+The MD worker checks the configured native Hydra launcher on the execution host before structure conversion. If the loader reports a missing versioned Slurm library, the worker can retry the version check using that exact library in a trusted system Slurm directory. It keeps the selected MPI installation and records the check in the result. Custom launcher wrappers are left untouched. A successful check on a login node does not establish compute-node readiness.
 
 The optional guest force-field adapter requires a site-installed Python script accepting `--input`, `--name`, `--outdir` and `--charge`. Provide MOL, MOL2 or SDF with verified connectivity and an integer molecular charge. An optimized XYZ alone lacks bond orders. An installation check verifies the interpreter and adapter syntax. Verify the solver and its external dependencies on a compute node before relying on the results.
 
