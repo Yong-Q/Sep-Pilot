@@ -131,11 +131,13 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
         interface_executable='lammps-interface', library_path='', mode='single',
         cutoff=6., force_field='UFF', temperature=None, pressure=1., npt_ps=700.,
         timestep=1., n_procs=4, skip_convert=False, warmup_steps=None,
-        equilibration_steps=None, production_steps=None):
+        equilibration_steps=None, production_steps=None, thermo_only=False):
     source, work = Path(cif_path).resolve(), Path(output_dir).resolve()
     result = dict(cif_name=source.stem, success=False, energy=None, output_cif='',
                   work_dir=str(work), error=None)
     try:
+        if type(thermo_only) is not bool or (thermo_only and (mode != 'md' or not skip_convert)):
+            raise ValueError('thermo_only requires mode=md and skip_convert=True')
         if not source.is_file():
             raise ValueError('MD CIF input is missing')
         if mode not in {'single', 'md'} or isinstance(n_procs, bool) or not isinstance(n_procs, int) or n_procs < 1:
@@ -273,9 +275,11 @@ def run(cif_path, output_dir, *, executable, mpi_executable='mpirun',
                 raise FileExistsError('MD CIF output already exists')
             write(output, atoms)
             result['stage_seconds']['conversion'] = time.monotonic() - started
-        if skip_convert:
-            result.update(success=True, thermo_only=(mode == 'md'), native_structure=str(native))
+        if thermo_only:
+            result.update(success=True, thermo_only=True, native_structure=str(native))
         else:
+            # Preserve the legacy direct-runner skip_convert API, which
+            # returns the native structure path under the output_cif key.
             result.update(success=True, output_cif=str(output))
     except subprocess.CalledProcessError as exc:
         result.update(error=f'{type(exc).__name__}: {exc}', native_returncode=exc.returncode)

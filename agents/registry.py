@@ -1137,7 +1137,7 @@ def _exec_md_optimize(p: Dict[str, Any]) -> Any:
                       interface_executable=runtime.get('interface_executable') or 'lammps-interface',
                       library_path=runtime.get('library_path') or '', **options)
     if thermo_only:
-        parameters['skip_convert'] = True
+        parameters.update(skip_convert=True, thermo_only=True)
     runner = config.project_root / 'tools' / 'md_runtime.py'
     python = runtime.get('python') or sys.executable
     command = f"""set -euo pipefail

@@ -144,3 +144,12 @@ def test_npt_thermo_cadence_keeps_short_trajectory_without_changing_budget(tmp_p
     assert f'thermo {interval}\nprint "SEPPILOT_STAGE production begin"\nrun {steps}\n' in script
     assert 'NPT production (0.5 fs,' in script
     assert result['actual_steps']['production'] == steps
+
+
+def test_explicit_thermo_only_separates_native_structure_from_legacy_cif_key(tmp_path, monkeypatch):
+    result, _ = run_fake(tmp_path, monkeypatch, warmup_steps=0, equilibration_steps=0,
+                         production_steps=20, thermo_only=True)
+    assert result['success'] and result['thermo_only']
+    assert not result['output_cif']
+    assert Path(result['native_structure']).read_text() == 'synthetic result'
+    assert 'conversion' not in result['stage_seconds']
