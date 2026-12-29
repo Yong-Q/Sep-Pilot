@@ -36,6 +36,17 @@ def test_direct_actual_mandate_is_supported(request_text):
     '请实际执行计算然后分析。Please wait for approval.',
     '只读检查。请实际执行计算然后分析。',
     '请实际执行。然后分析。',
+    '请实际执行前让我确认。然后计算分析。',
+    '请实际执行之前问我，然后计算分析。',
+    '请实际执行以下计算然后分析，但先问我。',
+    '请实际执行前的检查，然后只分析。',
+    '如果我同意。请实际执行模拟然后分析。',
+    '请实际计算要多少费用，然后做分析。',
+    '请实际执行模拟然后分析。先给我看计划。',
+    '请实际执行模拟然后分析。等我授权。',
+    '请实际执行这段计算后分析。先征求用户意见。',
+    '请实际执行过哪些模拟然后分析。',
+    '请实际执行这段模拟然后分析。请先获取我的批准。',
 ])
 def test_no_new_authority_from_non_commands(request_text):
     assert not explicitly_authorizes_execution(request_text)

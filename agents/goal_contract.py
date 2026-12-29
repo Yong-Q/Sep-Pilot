@@ -291,7 +291,10 @@ _ACTION_HOLD = re.compile(
     r'(?:确认|审核|批准|同意)(?:之后|以后|后|之前|前|再|才)|'
     r'(?:先|需|须|等|待|经)(?:我|用户)?(?:确认|审核|批准|同意)|'
     r'(?:只|仅)(?:要|需)?(?:给|制定|做|写)?(?:方案|计划|脚本|建议)|'
-    r'示例|例如|举例|引用|原话|这句话|提示词|假设(?:我|你|用户)'
+    r'示例|例如|举例|引用|原话|这句话|提示词|假设(?:我|你|用户)|'
+    r'(?:先|须|需|要|请|等|待|让|经|征得|获得|取得|获取)(?:我|用户|我的|用户的)?(?:问我|询问|征求|确认|批准|同意|审核|授权|允许)|'
+    r'(?:先|只|仅)(?:列|写|给|提供|汇报|制定|告诉|展示|发|预览|说明)[^。；!?！？\n]{0,15}(?:计划|提案|方案|脚本|费用|预算|成本)|'
+    r'前(?:先|问|请|要|让|需要)|未经许可|不得执行|不许提交|不执行|不提交|不要运行|别执行'
 )
 
 
@@ -300,8 +303,9 @@ def _explicit_actual_action(text, match):
     before = re.split(r'[。；;!?！？\n]', text[:match.start()])[-1]
     clause = re.split(r'[。；;！!\n]', text[match.end():])[0]
     if (before.strip() or _ACTION_HOLD.search(text) or not clause.strip()
-            or _CONDITIONAL.search(clause)
-            or re.search(r'[?？]|是否|可否|能否|什么|怎么|如何|含义|解释|讨论|可以吗|吗|的话', clause)):
+            or _CONDITIONAL.search(text[:match.start()]) or _CONDITIONAL.search(clause)
+            or re.match(r'\s*(?:之?前|以前|所需|需要|的|要多少|已|过|了)', clause)
+            or re.search(r'[?？]|是否|可否|能否|什么|怎么|如何|含义|解释|讨论|可以吗|吗|的话|费用|成本|预算|多少钱|多久|尚未|模拟场景', clause)):
         return False
     return True
 
