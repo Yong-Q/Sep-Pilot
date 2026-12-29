@@ -442,6 +442,8 @@ class TaskLineStore:
                         node.pop(field, None)
                     node.update({'status': 'pending', 'done': False, 'job_ids': [], 'output_files': []})
                 node['plan_version'] = int(new_version)
+                if table_extension and node['step_id'] == table_extension['step_id']:
+                    node['table_extension_version'] = int(new_version)
             line['steps'] = nodes
             line['plan_version'] = int(new_version)
             line['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')

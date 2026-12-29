@@ -244,6 +244,31 @@ def _preserved_value_methods(tree, unchanged):
     shadowed.update(n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef)))
     shadowed.update(n.asname or n.name for n in ast.walk(tree) if isinstance(n, ast.alias))
     safe = set()
+    # Module-level container operations may update private scratch data.
+    # Verify the constructor and single local binding, not the variable name.
+    stores = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)
+              and isinstance(n.ctx, (ast.Store, ast.Del))]
+    local = {}
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)):
+            name, init = stmt.targets[0].id, stmt.value.func.id
+            if stores.count(name) == 1 and init in builtins and init not in shadowed:
+                local[name] = (builtins[init], stmt.lineno)
+    for stmt in tree.body:
+        if any(isinstance(x, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef,
+                              ast.Lambda, ast.ExceptHandler, ast.Match)) for x in ast.walk(stmt)):
+            continue
+        for call in ast.walk(stmt):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            receiver = call.func.value
+            if not isinstance(receiver, ast.Name) or receiver.id not in local:
+                continue
+            kind, line = local[receiver.id]
+            if (line < call.lineno and not call.func.attr.startswith('_')
+                    and callable(getattr(kind, call.func.attr, None))):
+                safe.add(id(call.func))
     for fn in tree.body:
         if (not isinstance(fn, ast.FunctionDef) or fn.name not in unchanged or fn.decorator_list
                 or any(isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef,
@@ -304,6 +329,7 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
     # literals. Only propagate one unmodified parameter with every direct
     # call known, never a computed path, a default argument or a callback.
     helper_paths = {}
+    path_fragments = set()
     preserved_fields = _preserved_value_methods(tree, unchanged_readers)
     for fn in tree.body:
         if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or not fn.args.args:
@@ -319,7 +345,7 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and isinstance(n.func, ast.Name) and n.func.id == fn.name]
         if not calls or any(not n.args or not isinstance(n.args[0], ast.Constant)
-                            or n.args[0].value not in inputs for n in calls):
+                            or not isinstance(n.args[0].value, str) for n in calls):
             continue
         uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == fn.name]
         if {id(n) for n in uses} != {id(n.func) for n in calls}:
@@ -336,8 +362,23 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
             if (isinstance(operand, ast.Call) and isinstance(operand.func, ast.Name)
                     and operand.func.id == 'Path' and len(operand.args) == 1 and not operand.keywords):
                 operand = operand.args[0]
-            if isinstance(operand, ast.Name) and operand.id == parameter:
-                helper_paths[id(call)] = {n.args[0].value for n in calls}
+            resolved = {n.args[0].value for n in calls}
+            if isinstance(operand, ast.JoinedStr):
+                # Only interpolate the one direct, unmodified helper parameter.
+                # Every expanded path must equal an approved mount.
+                if not all((isinstance(v, ast.Constant) and isinstance(v.value, str))
+                           or (isinstance(v, ast.FormattedValue) and isinstance(v.value, ast.Name)
+                               and v.value.id == parameter and v.conversion == -1 and not v.format_spec)
+                           for v in operand.values):
+                    continue
+                resolved = {''.join(v.value if isinstance(v, ast.Constant) else value
+                                    for v in operand.values) for value in resolved}
+                if resolved <= inputs:
+                    path_fragments.update(id(v) for v in operand.values if isinstance(v, ast.Constant))
+            elif not isinstance(operand, ast.Name) or operand.id != parameter:
+                continue
+            if resolved <= inputs:
+                helper_paths[id(call)] = resolved
                 if fn.name in unchanged_readers:
                     # Permit unchanged *data* diagnostics in a verified CSV
                     # reader, never new I/O or dynamic access capabilities.
@@ -346,7 +387,8 @@ def _table_labels(arguments, inputs, outputs, unchanged_readers=()):
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith('/'):
-            paths.add(node.value)
+            if id(node) not in path_fragments:
+                paths.add(node.value)
         # A comment, a log message or a variable name alone is not a table label.
         if isinstance(node, (ast.List, ast.Tuple, ast.Dict, ast.JoinedStr)):
             for child in ast.iter_child_nodes(node):
@@ -536,6 +578,9 @@ def _pending_table_receipt(existing, changes, goal, runtime, message, metric):
         column, = extra
         verification['preserve_table'] = dict(column=column, name=old_csv['name'],
             script_sha256=hashlib.sha256(original['script'].encode()).hexdigest())
+        if evidence:
+            verification['preserve_table']['supplied_source'] = {
+                k: evidence[k] for k in ('path', 'sha256')}
     return dict(**verification, step_id=step, plan_version=runtime['plan_version'],
                 message_sha256=hashlib.sha256(message.encode()).hexdigest(),
                 patch_sha256=hashlib.sha256(_encoded([changes, tokens, evidence] if evidence else [changes, tokens]).encode()).hexdigest())

@@ -501,6 +501,7 @@ def _current_or_retained_dossier(state, step, node, dossier):
     """Follow an unchanged prefinish attempt through downstream-only plan edits."""
     version = state.get('plan_version')
     prior = dossier.get('plan_version')
+    started = node.get('execution_plan_version')
     if prior == version:
         return True
     if (type(version) is not int or type(prior) is not int or not 0 < prior < version
@@ -508,28 +509,35 @@ def _current_or_retained_dossier(state, step, node, dossier):
             or not node.get('attempt_id') or not node.get('job_ids')
             or node.get('jobs_confirmed_terminal') is not True
             or dossier.get('verdict') != 'pass' or state.get('user_paused')
-            or node.get('execution_plan_version') != prior):
+            or type(started) is not int or not 0 < started <= prior):
         return False
     from .workflow_patch import execution_contract
     saved = node.get('validation_dossier') or {}
     if (not saved.get('evidence_call_id') or saved.get('plan_version') != prior
             or any(dossier.get(k) != v for k, v in saved.items() if k != 'inventory')):
         return False
-    chain = [item for item in state.get('plan_history', []) if item.get('plan_version', 0) >= prior]
-    if len(chain) != version - prior:
+    chain = [item for item in state.get('plan_history', []) if item.get('plan_version', 0) >= started]
+    if len(chain) != version - started:
         return False
     frozen = ('contract', 'token', 'attempt_id', 'execution_plan_version', 'recovery_key',
               'result_ref', 'result', 'job_ids', 'jobs_confirmed_terminal', 'effective_arguments',
               'artifacts', 'validation_dossier', 'started_at', 'origin_goal_version', 'status')
     contract = execution_contract(node['contract'])
-    for index, history in enumerate([*chain, state], prior):
+    # A retained job can finish after the first downstream edit. Check
+    # the dispatched attempt up to receipt creation, then freeze the receipt.
+    dispatched = ('contract', 'token', 'attempt_id', 'execution_plan_version',
+                  'recovery_key', 'job_ids', 'effective_arguments', 'started_at', 'origin_goal_version')
+    for index, history in enumerate([*chain, state], started):
         old = history.get('nodes', {}).get(step, {})
+        if index < prior and (old.get('status') not in {'running', 'waiting_jobs'}
+                              or old.get('validation_dossier')):
+            return False
         goal = history.get('goal_contract', {})
         approved = [n for n in goal.get('approved_nodes', []) if n.get('step_id') == step]
         if (history.get('plan_version') != index or goal.get('approved_plan_version') != index
                 or goal.get('execution_authorized') is not True or len(approved) != 1
                 or execution_contract(approved[0]) != contract
-                or any(old.get(k) != node.get(k) for k in frozen)):
+                or any(old.get(k) != node.get(k) for k in (dispatched if index < prior else frozen))):
             return False
     return True
 
@@ -4605,6 +4613,8 @@ class ParallelWorkflow:
                         raise ValueError('loaded sandbox correction code does not match source')
                     return [{k: record[k] for k in ('qualified_name', 'source_sha256',
                              'loaded_code_sha256', 'source_code_sha256')} for record in records]
+                from .table_preservation import compare_extensions, extension_history
+                extension_checks = extension_history(self._line(), state['plan_version'], step_id, args)
                 implementation = sandbox_implementation()
                 # The online executor additionally uses the task egress proxy;
                 # pin its source for the entire multi-attempt correction.
@@ -4776,36 +4786,18 @@ class ParallelWorkflow:
                             _implementation_facts(Path(__file__).resolve().parents[1], mode='data', online=True) == sandbox_files)
                     if not implementation_valid():
                         raise ValueError('sandbox correction implementation changed during execution')
-                    if corrected['ok']:
-                        from .table_preservation import verify_extension
-                        # Compare against each approved additive edit, newest first.
-                        # Never rerun a solver or a network-enabled sandbox.
-                        baseline = corrected['result']
-                        for history in reversed(self._line().get('plan_history', [])):
-                            edit = history.get('table_extension') or {}
-                            previous = next((n for n in history.get('steps', [])
-                                             if n.get('step_id') == step_id), None)
-                            if not previous or previous.get('tool') != node['tool']:
-                                break
-                            prior = previous['arguments']
-                            if edit.get('step_id') != step_id:
-                                if prior.get('script') != args.get('script'):
-                                    break
-                                continue
-                            compare_dir = Path(args['output_dir']).parent / ('.table-check-' + uuid.uuid4().hex)
-                            def compare_run(original):
-                                nonlocal baseline
-                                if not sandbox_control() or not implementation_valid():
-                                    raise ValueError('superseded table verification')
-                                baseline = self.main.registry.execute_dict('run_analysis_sandbox',
-                                    {**original, 'output_dir': str(compare_dir)})
-                                return baseline
-                            comparison = verify_extension(self.root, prior, baseline,
-                                                          edit['preserve_table'], compare_run)
-                            if not comparison['ok']:
-                                corrected.update(ok=False, result=comparison)
-                                break
-                            corrected['result'].setdefault('table_checks', []).append(comparison)
+                    if corrected['ok'] and extension_checks:
+                        def compare_run(original):
+                            if not sandbox_control() or not implementation_valid():
+                                raise ValueError('superseded table verification')
+                            dest = Path(args['output_dir']).parent / ('.table-check-' + uuid.uuid4().hex)
+                            return self.main.registry.execute_dict('run_analysis_sandbox',
+                                {**original, 'output_dir': str(dest)})
+                        check = compare_extensions(self.root, extension_checks, corrected['result'], compare_run)
+                        if check['ok']:
+                            corrected['result']['table_checks'] = check['checks']
+                        else:
+                            corrected.update(ok=False, result=check)
                     raw = (publish_corrected_result(self.root, args['output_dir'], corrected['result'],
                         args['declared_outputs'], corrected['attempts'], sandbox_control,
                         implementation_valid, implementation)

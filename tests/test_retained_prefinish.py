@@ -109,3 +109,24 @@ def test_pore_inspection_binds_the_exact_read_and_its_raw_files(tmp_path, monkey
     if change=='outcome':call['failed']=True
     monkeypatch.setattr(scientific_review,'native_result_sources',lambda *a,**kw:[source])
     assert _verified_pore_read(state,'run',node,call,[record],tmp_path) == (change=='none')
+
+
+@pytest.mark.parametrize('change', ['none','job','token','attempt','contract','history','receipt','review'])
+def test_retention_when_job_finishes_between_two_downstream_edits(change):
+    state, current, dossier = fixture()
+    first = state['plan_history'][0]['nodes']['run']
+    first['status'] = 'waiting_jobs'
+    first.pop('validation_dossier')
+    first['jobs_confirmed_terminal'] = False
+    current['validation_dossier']['plan_version'] = dossier['plan_version'] = 2
+    mid = copy.deepcopy(state)
+    state['plan_history'].append(mid)
+    state['plan_version'] = state['goal_contract']['approved_plan_version'] = 3
+    if change=='job':first['job_ids']=['55']
+    if change=='token':first['token']='different'
+    if change=='attempt':first['attempt_id']='different'
+    if change=='contract':first['contract']['arguments']['n_samples']=10
+    if change=='history':state['plan_history'].pop(0)
+    if change=='receipt':first['validation_dossier']=dossier
+    if change=='review':mid['nodes']['run']['validation_dossier']['verdict']='fail'
+    assert _current_or_retained_dossier(state,'run',current,dossier) == (change=='none')
