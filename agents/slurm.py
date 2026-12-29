@@ -660,6 +660,13 @@ def check_job_status(job_id: str, host: str = "", work_dir: str = "", *,
         return result
     if _scontrol_exit_code:
         result["exit_code"] = _scontrol_exit_code
+        # A pending or running job may already print a placeholder ExitCode.
+        # Only a single terminal record naming this allocation is reusable.
+        if (status in TERMINAL_STATES and re.fullmatch(r"[0-9]{1,5}:[0-9]{1,3}", _scontrol_exit_code)
+                and re.findall(r"(?:^|\s)JobId=(\S+)", _sc) == [job_id]
+                and re.findall(r"(?:^|\s)JobState=(\S+)", _sc) == [status]
+                and re.findall(r"(?:^|\s)ExitCode=(\S+)", _sc) == [_scontrol_exit_code]):
+            result["exit_code_source"] = "scontrol"
 
     # A confirmed requested stop has a known cause. Opening solver logs here
     # can stall scheduler reconciliation on shared filesystem leases.

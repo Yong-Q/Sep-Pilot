@@ -68,8 +68,17 @@ def sample_batch(jobs, states, now):
 
 
 def observe(job, status, samples, now):
-    """Only publish nonterminal diagnostics. Never infer a solver failure."""
+    """Record progress and exact Slurm terminal evidence independently of solver results."""
     job.pop("progress_warning", None)
+    job.pop("scheduler_exit", None)
+    if (status.get("exit_code_source") == "scontrol" and status.get("terminal") is True
+            and status.get("job_id") == job.get("job_id")
+            and status.get("host") == (job.get("scheduler_host") or "local")
+            and isinstance(status.get("exit_code"), str)
+            and re.fullmatch(r"[0-9]{1,5}:[0-9]{1,3}", status["exit_code"])):
+        job["scheduler_exit"] = dict(source="scontrol", status=status["status"], exit_code=status["exit_code"],
+                                     job_id=status["job_id"], host=status["host"],
+                                     attempt_id=job.get("attempt_id"), recovery_key=job.get("recovery_key"))
     job["raw_status"] = status.get("raw_status", status.get("status"))
     for field in ("elapsed", "node", "time_limit"):
         job[field] = status.get(field, "")

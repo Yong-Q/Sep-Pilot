@@ -608,6 +608,20 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                     sources[-1]['controller_evidence'] = {'status': 'unverified'}
         except (OSError, ValueError, TypeError, KeyError):
             continue
+    return _with_terminal_observations(root.parent, state, sources)
+
+
+def _with_terminal_observations(root, state, sources):
+    from .slurm_evidence import terminal_observation
+    for source in sources:
+        if not source.get('job_ids') or not source.get('attempt_id'):
+            continue
+        node = state['nodes'].get(source.get('step_id'), {})
+        if source['attempt_id'] != node.get('attempt_id') or source['job_ids'] != node.get('job_ids'):
+            continue
+        observation = terminal_observation(root, node)
+        if observation:
+            source['scheduler_observation'] = observation
     return sources
 
 
@@ -742,7 +756,7 @@ def native_inspection_sources(calls, state, evidence_root, answer=None):
                           'method_facts': _with_gcmc_execution(state, step, root.parent, facts)})
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    return found
+    return _with_terminal_observations(root.parent, state, found)
 
 
 def cdft_delivery_source(source, node, root):
