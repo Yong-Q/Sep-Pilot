@@ -469,12 +469,6 @@ def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any]
         counts = native['counts']
         ratio = counts['succeeded'] / counts['attempted'] if counts['attempted'] else 0.0
         threshold = float(arguments.get('min_success_ratio', (node.get('contract') or {}).get('min_success_ratio', 0.60)))
-        for item in native['cases']:
-            data = item.get('data') or {}
-            relative = str(Path(data['path']).relative_to(root)) if data.get('path') else ''
-            if relative in sample_by_path:
-                sample_by_path[relative]['facts'].update(finite_loading_and_completion=item['ok'],
-                    completion_marker=item.get('completion_marker', False), finite_loading=item.get('finite_loading', False))
         return {'counts': counts, 'success_ratio': ratio, 'required_success_ratio': threshold,
             'successful_artifacts': native['successful_artifacts'],
             'failed_items': [{'path': item['case_dir'], 'reason': item.get('reason', 'native result invalid')}
@@ -617,6 +611,8 @@ def _identity(node: dict[str, Any], attempt_id: str, inventory: dict[str, Any]) 
         "root": inventory["root"], "files": inventory["files"],
         "escaped_paths": inventory["escaped_paths"], "truncated": inventory["truncated"],
     }
+    if (node.get('contract') or {}).get('tool') in {'run_gcmc_batch', 'run_gcmc_isotherm'}:
+        payload['gcmc_sampling_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_pore_analysis':
         payload['pore_evidence_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_cdft':
@@ -682,9 +678,21 @@ def build_validation_dossier(node: dict[str, Any], attempt_id: str, evidence_roo
         stored = json.loads(evidence_path.read_text()).get("result")
         if isinstance(stored, dict):
             return stored
-    samples = _samples(root, inventory, attempt_id, limits.sample_count)
+    # The GCMC inspector already hashes each native case after a single
+    # bounded lease recall. Do not block first on arbitrary Movie/VTK files.
+    gcmc = (node.get('contract') or {}).get('tool') in {'run_gcmc_batch', 'run_gcmc_isotherm'}
+    samples = [] if gcmc else _samples(root, inventory, attempt_id, limits.sample_count)
     profile = _profile_results(node, root, inventory, samples, limits, owned_root=Path(evidence_root).parent)
-    diagnostic_excerpts = _diagnostic_excerpts(node, root, inventory, samples)
+    diagnostic_inventory = inventory
+    if gcmc:
+        from .gcmc_results import native_samples
+        native = profile['method_facts']['gcmc_native']
+        samples = native_samples(root, native, attempt_id, limits.sample_count)
+        if native['all_cases_passed']:
+            # Retain the complete inventory. Only read diagnostics from
+            # the sampled, verified native data on a clean run.
+            diagnostic_inventory = {'files': []}
+    diagnostic_excerpts = _diagnostic_excerpts(node, root, diagnostic_inventory, samples)
     invalid = inventory["escaped_paths"] or inventory["truncated"] or not inventory["file_count"]
     dossier = {
         "schema_version": VALIDATION_SCHEMA_VERSION,

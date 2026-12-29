@@ -227,7 +227,7 @@ def _native_reader_notices(events, runtime, delivery, workflow):
         producers.add(step)
     gcmc_exports = len(bindings) > len(producers)
     if gcmc_exports:
-        from .gcmc_notices import linked_exports
+        from .gcmc_notices import completed_reader_reminder, linked_exports
         readers = linked_exports(nodes, producers, bindings, sources, goal)
     else:
         readers = {}
@@ -268,11 +268,15 @@ def _native_reader_notices(events, runtime, delivery, workflow):
         reviewed_reminder = (
             gcmc_exports and receipt.get('next_action') == 'verified_complete'
             and (receipt.get('scientific_review') or {}).get('passed') is True
+            and not receipt['scientific_review'].get('issues')
+            and not receipt.get('observer_error') and not receipt.get('audit_pending')
             and isinstance(suggestions, list) and 0 < len(suggestions) <= len(readers)
             and all(isinstance(row, dict) and set(row) == {'step_id', 'action'}
                     and row['step_id'] in readers and isinstance(row['action'], str)
                     and readers[row['step_id']]['contract']['tool'] == 'read_file'
                     for row in suggestions))
+        if gcmc_exports and suggestions and not reviewed_reminder:
+            reviewed_reminder = completed_reader_reminder(event, nodes, producers, readers, sources)
         if (payload.get('requires_user') or payload.get('error') or payload.get('failure_recovery')
                 or payload.get('attempt_id') or payload.get('job_ids') or payload.get('suggested_changes')
                 or receipt.get('requires_user') or (suggestions and not reviewed_reminder)
@@ -376,6 +380,13 @@ def completed_notification_binding(event, runtime, delivery, *, goal_sha256):
             or (delivery.get('username'),delivery.get('conv_id'))!=(runtime.get('username'),runtime.get('conv_id'))):return None
     payload=event.get('payload') or {};receipt=event.get('supervisor_receipt') or {}
     if payload.get('requires_user') or receipt.get('scientific_review',{}).get('passed') is False:return None
+    if event.get('kind') in {'worker_completed','supervisor_review'}:
+        from .md_notices import delivered_md_notice
+        try:
+            if delivered_md_notice(event, runtime, delivery):
+                return {'event_id': event['event_id'], 'plan_version': runtime['plan_version']}
+        except (KeyError, ValueError, TypeError, AttributeError, IndexError, RecursionError):
+            pass
     covered = delivery.get('covered_notices') or {}
     if (event.get('event_id') in covered and covered.get(event['event_id'])
             and delivery.get('phase') == 'published'

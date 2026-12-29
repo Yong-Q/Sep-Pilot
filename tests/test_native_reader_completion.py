@@ -101,3 +101,32 @@ def test_reader_receipts_fail_closed(reader_flow, mutation):
     if mutation == 'new_job': producer['job_ids'] = ['43']
     if mutation == 'wrong_receipt': draft['publication_id'] = 'wrong'
     assert not _match(event, state, draft)
+
+
+@pytest.mark.parametrize('mutation',['none','failed','refresh','user','changed_job','unverified','missing_source','reader'])
+def test_late_md_read_after_full_delivery(reader_flow,mutation):
+    from agents.md_notices import delivered_md_notice
+    event,state,delivery=reader_flow
+    goal=state['goal_contract']
+    prod=state['nodes']['compute']
+    reader=state['nodes']['reader']
+    goal.update(execution_authorized=True,approved_nodes=[dict(n['contract'],step_id=k) for k,n in state['nodes'].items()])
+    delivery['goal_sha256']=digest(goal)
+    source=reader['result']['path']
+    prod['validation_dossier'].update(verdict='pass',method_facts={'md_native':{
+        'ok':True,'artifacts':{'solver.log':dict(path=source,sha256=dict(delivery['sources'])[source])}}})
+    prod['result_ref']={'call_id':'md'}
+    params=dict(next_action='verified_complete',reason='reviewed',evidence_refs=['md','read-call','proof'],
+        suggested_changes=[{'action':'report'}],scientific_review={'passed':True,'issues':[]})
+    decision=dict(params,evidence_calls=[dict(tool='supervisor_decision',agent='supervisor',failed=False,params=params)],
+          authoritative_facts=dict(jobs=[dict(job_id='42',state='COMPLETED',terminal=True,failed=False)],
+          runtime_status='completed',failed_recovery_keys=[],unresolved_recovery_keys=[],active_runtime_nodes=[]))
+    event.update(supervisor='delivered',main_chat='pending',supervisor_receipt=decision)
+    if mutation=='failed':decision['scientific_review']['passed']=False
+    if mutation=='refresh':event['payload']['plan_version']+=1
+    if mutation=='user':event['payload']['requires_user']=True
+    if mutation=='changed_job':prod['job_ids']=['12']
+    if mutation=='unverified':delivery['phase']='limited'
+    if mutation=='missing_source':delivery['sources']=[t for t in delivery['sources']if t[0]!=source]
+    if mutation=='reader':reader['result']['path']='alien'
+    assert delivered_md_notice(event,state,delivery)==(mutation=='none')

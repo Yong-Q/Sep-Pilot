@@ -90,3 +90,96 @@ def test_changed_batch_or_review_is_never_suppressed(chain,change):
     if change=='review': event['supervisor_receipt']['scientific_review']['passed']=False
     if change=='token': nodes['export']['token']='new'
     assert not _match(chain)
+
+
+@pytest.fixture
+def final_reader(chain):
+    event, state, draft = chain
+    producer = state['nodes']['compute']
+    producer['result']['script'] = '/owned/batch/submit.sh'
+    _attach(producer,'batch')
+    draft['sources'].extend([(producer['result']['script'],_sha('submission')),
+                             (producer['result_ref']['evidence_path'],_sha('batch receipt'))])
+    event.update(main_chat='pending', supervisor='delivered')
+    event['payload']['runtime_completed'] = True
+    decision = dict(next_action='verified_complete', reason='all nodes and native evidence complete',
+                    suggested_changes=[dict(step_id='compute', action='Report observed CPU request'),
+                                       dict(action='Include the verified CSV in the answer')],
+                    evidence_refs=[node['evidence_call']['call_id'] for node in state['nodes'].values()])
+    facts = dict(jobs=[dict(job_id='42',state='COMPLETED',terminal=True,failed=False)],
+                 runtime_status='completed',failed_recovery_keys=[],unresolved_recovery_keys=[],
+                 active_runtime_nodes=[])
+    event['supervisor_receipt'] = dict(**copy.deepcopy(decision), authoritative_facts=facts,
+        evidence_calls=[dict(tool='supervisor_decision',agent='supervisor',params=decision,
+                             call_id='verified-read',failed=False)])
+    draft['covered_notices'] = covered_completion_notices([event],state,draft)
+    return chain
+
+
+def test_reviewed_reader_with_final_job_and_bound_advice(final_reader):
+    assert _match(final_reader)
+    event, state, draft = final_reader
+    event['supervisor_receipt']['reason'] = 'different decision'
+    event['supervisor_receipt']['evidence_calls'][0]['params']['reason'] = 'different decision'
+    assert not _match(final_reader)
+
+
+@pytest.mark.parametrize('bad', [
+    'missing_job', 'pending', 'partial_refs', 'new_job', 'awaiting_review', 'error', 'repair',
+    'wrong_call', 'new_node', 'new_scope', 'requires_user', 'another_author', 'source', 'script',
+    'observer_failed', 'failed_recovery', 'new_suggestion', 'unverified_answer', 'waiting_user',
+    'incomplete_dag', 'handoff', 'pause', 'source_gap', 'retry_job', 'observer_error'])
+def test_do_not_swallow_nonfinal_or_unbound_advice(final_reader,bad):
+    assert _match(final_reader)
+    event, state, draft = final_reader
+    receipt = event['supervisor_receipt']
+    facts = receipt['authoritative_facts']
+    decision = receipt['evidence_calls'][0]
+    if bad == 'missing_job': facts['jobs'].clear()
+    if bad == 'pending': facts['jobs'][0]['state'] = 'PENDING'
+    if bad == 'partial_refs': receipt['evidence_refs'].pop()
+    if bad == 'new_job': facts['jobs'][0]['job_id']='43'
+    if bad == 'awaiting_review': event['supervisor']='processing'
+    if bad == 'error': event['payload']['error']='read failed'
+    if bad == 'repair': receipt['next_action']='diagnose_and_fix'
+    if bad == 'wrong_call': decision['params']['reason']='unrelated'
+    if bad == 'new_node': receipt['suggested_changes'][0]['step_id']='other'
+    if bad == 'new_scope': receipt['suggested_changes'][0]['changes']=[]
+    if bad == 'requires_user': receipt['requires_user']=True
+    if bad == 'another_author': decision['agent']='analyst'
+    if bad == 'source': draft['sources'].pop()
+    if bad == 'script': draft['sources'].pop(-2)
+    if bad == 'observer_failed': decision['failed']=True
+    if bad == 'failed_recovery': facts['failed_recovery_keys']=['issue']
+    if bad == 'new_suggestion': receipt['suggested_changes'][0]['action']='Check new results'
+    if bad == 'unverified_answer': draft['review_status']='insufficient_evidence'
+    if bad == 'waiting_user': event['main_chat']='waiting_user'
+    if bad == 'incomplete_dag': event['payload']['runtime_completed']=False
+    if bad == 'handoff': receipt['next_action']='propose_plan_patch'
+    if bad == 'pause': state['user_paused']=True
+    if bad == 'source_gap': draft['source_gaps']=['missing']
+    if bad == 'retry_job': facts['unresolved_recovery_keys']=['uncertain']
+    if bad == 'observer_error': receipt['observer_error']='evidence inaccessible'
+    draft['covered_notices'] = covered_completion_notices([event],state,draft)
+    assert not _match(final_reader)
+
+
+@pytest.mark.parametrize('case', ['verified','unknown_source','unresolved_issue','changed_tool','failed_read','changed_owner'])
+def test_supplementary_supervisor_readbacks_require_already_verified_sources(final_reader, case):
+    event,state,draft = final_reader
+    receipt = event['supervisor_receipt']
+    decision, = receipt['evidence_calls']
+    review = dict(passed=True, issues=[])
+    if case=='unresolved_issue':
+        review['issues'].append('Correct the derived quantities')
+    decision['params']['scientific_review'] = review
+    receipt['scientific_review'] = copy.deepcopy(review)
+    check = dict(tool='read_file', agent='supervisor', failed=False, call_id='read-same-csv',
+                 params={'path':state['nodes']['reader']['result']['path']})
+    if case=='unknown_source': check['params']['path']='/unexpected.csv'
+    if case=='changed_tool': check['tool']='run_bash'
+    if case=='failed_read': check['failed']=True
+    if case=='changed_owner': check['agent']='other'
+    receipt['evidence_calls'].insert(0,check)
+    draft['covered_notices'] = covered_completion_notices([event],state,draft)
+    assert bool(_match(final_reader)) == (case=='verified')

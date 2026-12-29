@@ -450,3 +450,20 @@ def require_current_gcmc_contract(root,tool,arguments,*,native_receipt=None):
                 'unit_cell_check':c.get('unit_cell_check'),'reason':c.get('reason')}for c in native.get('cases',[])if not c.get('ok')]}
         raise error
     return native
+
+
+def native_samples(root, native, attempt_id, count):
+    """Project deterministic samples from exact native records already read."""
+    samples = []
+    for item in native['cases']:
+        data = item.get('data')
+        if not data:
+            continue
+        path = str(Path(data['path']).relative_to(root))
+        samples.append(dict(path=path, size=data['size'], sha256=data['sha256'],
+                            facts=dict(nonempty=data['size'] > 0,
+                                       finite_loading_and_completion=item['ok'],
+                                       completion_marker=item['completion_marker'],
+                                       finite_loading=item['finite_loading'])))
+    samples.sort(key=lambda item: hashlib.sha256(f"{attempt_id}\0{item['path']}".encode()).hexdigest())
+    return samples[:max(0, count)]

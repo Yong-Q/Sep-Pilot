@@ -300,3 +300,42 @@ def test_batch_derives_only_current_material_gas_pairs(tmp_path):
         f'{gas}/310K/{m}/Output/System_0' for gas in args['gases']for m in ('A','B')]
     with pytest.raises(ValueError,match='invalid native case directory'):
         complete_compute_contract(dict(tool='run_gcmc_batch',arguments=dict(args,gases=['../other'])),'bad',tmp_path,tmp_path/'runs/u/c')
+
+
+def test_successful_gcmc_samples_reuse_attested_hashes_without_opening_auxiliary_files(tmp_path,monkeypatch):
+    import hashlib
+    from agents import result_validation
+
+    root = tmp_path/'run'
+    data = native_case(root)
+    extra = root/'Movies/System_0/image.vtk'
+    extra.parent.mkdir(parents=True)
+    extra.write_text('unrelated transient visualization')
+    original = Path.open
+    def guarded(path,*args,**kwargs):
+        if path == extra:
+            pytest.fail('Reading visualizations while their compute-node lease is outstanding')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',guarded)
+    monkeypatch.setattr(result_validation,'_samples',lambda *a: pytest.fail('duplicate unbounded hash read'))
+    current=dict(step_id='gcmc',job_ids=['42'],result=dict(work_dir=str(root)),
+                 contract=dict(tool='run_gcmc_isotherm',arguments=ARGS))
+    dossier=build_validation_dossier(current,'trial',tmp_path/'evidence')
+    assert dossier['verdict']=='pass'
+    (sample,)=dossier['samples']
+    assert sample['path']==str(data.relative_to(root))
+    assert sample['sha256']==hashlib.sha256(DATA.encode()).hexdigest()
+    assert sample['facts']['finite_loading_and_completion'] is True
+    assert str(extra.relative_to(root)) in {r['path'] for r in dossier['inventory']['files']}
+    assert all(e['path']!=str(extra.relative_to(root)) for e in dossier['diagnostic_excerpts'])
+
+
+def test_unsuccessful_gcmc_keeps_recent_diagnostics_and_rejects_empty_case(tmp_path):
+    root=tmp_path/'run'
+    native_case(root,text='fatal error')
+    (root/'scheduler.err').write_text('incomplete run, inspect setup')
+    current=dict(step_id='gcmc',job_ids=['42'],result=dict(work_dir=str(root)),
+                 contract=dict(tool='run_gcmc_isotherm',arguments=ARGS))
+    dossier=build_validation_dossier(current,'trial',tmp_path/'evidence')
+    assert dossier['verdict']!='pass'
+    assert any(e['path']=='scheduler.err' for e in dossier['diagnostic_excerpts'])

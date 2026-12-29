@@ -108,3 +108,68 @@ def linked_exports(nodes, producers, bindings, sources, goal):
     if set(export['contract']['depends_on']) != validated | {parent}:
         return {}
     return eligible
+
+
+def completed_reader_reminder(event, nodes, producers, readers, sources):
+    """A final supervisor decision can restate the same verified local export.
+
+    A successful native job alone is insufficient. Require all original tool
+    references, a complete CSV read, reviewed submission evidence and a final
+    supervisor receipt with no pending work. The caller binds the entire
+    receipt to the draft and rechecks it only after independent publication.
+    """
+    receipt = event.get('supervisor_receipt') or {}
+    payload = event.get('payload') or {}
+    step = payload.get('step_id')
+    fields = {'next_action', 'reason', 'evidence_refs', 'suggested_changes'}
+    if 'scientific_review' in receipt:
+        review = receipt['scientific_review']
+        if (not isinstance(review, dict) or set(review) != {'passed', 'issues'}
+                or review['passed'] is not True or review['issues'] != []):
+            return False
+        fields.add('scientific_review')
+    if (event.get('supervisor') != 'delivered' or event.get('main_chat') not in {'pending', 'retry'}
+            or payload.get('runtime_completed') is not True
+            or step not in readers or readers[step]['contract']['tool'] != 'read_file'
+            or receipt.get('next_action') != 'verified_complete'
+            or set(receipt) != fields | {'authoritative_facts', 'evidence_calls'}):
+        return False
+    parent, = producers
+    producer = nodes[parent]
+    requested = producer['result'].get('script')
+    if not requested or requested not in sources or producer['result_ref']['evidence_path'] not in sources:
+        return False
+    facts = receipt['authoritative_facts']
+    job, = facts['jobs']
+    if (facts.get('runtime_status') != 'completed' or job.get('terminal') is not True
+            or job.get('state') != 'COMPLETED' or job.get('failed') is not False
+            or [job.get('job_id')] != producer['job_ids']
+            or any(facts.get(k) != [] for k in ('active_runtime_nodes', 'failed_recovery_keys',
+                                                  'unresolved_recovery_keys'))):
+        return False
+    refs = receipt['evidence_refs']
+    expected = {node['evidence_call']['call_id'] for node in nodes.values()}
+    if not isinstance(refs, list) or len(refs) != len(nodes) or set(refs) != expected:
+        return False
+    calls = receipt['evidence_calls']
+    if not isinstance(calls, list) or not 1 <= len(calls) <= 16:
+        return False
+    # The supervisor may have explicitly read back the same CSV or a
+    # producer receipt. Any new source, failed call or other action keeps
+    # the notification live, even on a nominally complete job.
+    for check in calls[:-1]:
+        if (check.get('tool') != 'read_file' or check.get('agent') != 'supervisor'
+                or check.get('failed') is not False or not check.get('call_id')
+                or check['params']['path'] not in sources):
+            return False
+    decision = calls[-1]
+    if (decision.get('agent') != 'supervisor' or decision.get('tool') != 'supervisor_decision'
+            or decision.get('failed') is not False or not decision.get('call_id')
+            or decision.get('params') != {k: receipt[k] for k in fields}):
+        return False
+    changes = receipt['suggested_changes']
+    return (isinstance(changes, list) and 0 < len(changes) <= len(nodes)
+            and all(isinstance(item, dict) and set(item) <= {'step_id', 'action'}
+                    and item.get('step_id', step) in nodes
+                    and isinstance(item.get('action'), str) and item['action'].strip()
+                    for item in changes))
