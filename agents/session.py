@@ -5703,6 +5703,13 @@ class Session:
                         'content': json.dumps({'blocked': True, 'reason': str(ambiguity), 'executed': False})})
                     continue
                 _node_step_id = _node_for_call.get('step_id') or tc.name
+                # A coordinator inspecting an existing DAG output is an
+                # observer. Only the executor owns that step's status, owner
+                # and validation, including when a read fails validation.
+                from .parallel_workflow import READ_ONLY
+                _observe_only = (tc.name in READ_ONLY and any(
+                    n.get('step_id') == _node_step_id
+                    for n in self.goal_contract.approved_nodes))
                 if _node_for_call.get('agent') and is_submission(tc.name, tc.input or {}):
                     from .defns import resolve_agent
                     if resolve_agent(_node_for_call['agent']).name != agent.name:
@@ -5768,7 +5775,7 @@ class Session:
                         "tool_use_id": tc.id,
                         "content": _validation_error,
                     })
-                    if self._current_line_id:
+                    if self._current_line_id and not _observe_only:
                         try:
                             from .task_line import get_store as _get_tl
                             _get_tl().upsert_step(
@@ -5800,7 +5807,7 @@ class Session:
                     "task_line_query", "task_line_update", "check_job",
                     "list_my_jobs", "diagnose_job", "recovery_state", "prepare_retry", "accept_recovered_result", "lifecycle_state", "propose_workflow_patch", "apply_workflow_patch", "discard_workflow_patch", "request_user_decision", "reconcile_watched_job", "execute_workflow", "message_workflow_node", "resolve_local_workflow_write", "retarget_queued_job", "cancel_watched_job", "revalidate_workflow_node_outputs","finish_workflow_node", "requeue_local_preparation", "prepare_cdft_partial_recovery",
                 }
-                if self._current_line_id and not tc.name.startswith("handoff_to_") and not _is_coordination_tool:
+                if self._current_line_id and not _observe_only and not tc.name.startswith("handoff_to_") and not _is_coordination_tool:
                     try:
                         from .task_line import get_store as _get_tl
                         _get_tl().upsert_step(
@@ -6387,7 +6394,7 @@ class Session:
                     self.memory.tool_call_log[-1]['workflow_step_id'] = _node_step_id
                 if not _call_failed and not not_executed:
                     self._resolve_error_branches_for_tool(tc.name, result_str, dict(tc.input or {}))
-                if self._current_line_id and not tc.name.startswith("handoff_to_") and not _is_coordination_tool and not (not_executed and not _node_for_call):
+                if self._current_line_id and not _observe_only and not tc.name.startswith("handoff_to_") and not _is_coordination_tool and not (not_executed and not _node_for_call):
                     try:
                         from .task_line import get_store as _get_tl
                         try:

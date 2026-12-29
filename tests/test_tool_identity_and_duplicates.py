@@ -321,3 +321,32 @@ def test_parallel_indistinguishable_nodes_are_blocked(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='AMBIGUOUS_NODE'):
         s._workflow_node_for_call('read_file', {'path': 'x'})
     assert not s._check_taskline_dependencies('read_file', {'path': 'x'})[0]
+
+
+def test_coordinator_reread_cannot_reassign_or_reopen_approved_reader(tmp_path, monkeypatch):
+    from agents.task_line import TaskLineStore
+    store = TaskLineStore(str(tmp_path / 'lines.json'))
+    monkeypatch.setattr('agents.task_line.get_store', lambda: store)
+    args = {'path': 'measurements.csv'}
+    store.upsert_step('c1','verify',tool='read_file',agent='analyst',arguments=args,
+                      status='completed',done=True,validation={'accepted':True},plan_version=2)
+    before = store.get_line('c1')['steps'][0]
+    observed = []
+    def read_file(**params):
+        observed.append(params)
+        return {'content': 'material,x'}
+    s = Session(config=AgentConfig(api_key='test',project_root=tmp_path))
+    s._current_line_id = 'c1'
+    s.goal_contract.approved_nodes = [before]
+    s.goal_contract.approved_plan_version = 2
+    s.messages = [{'role':'user','content':'inspect the data'}]
+    agent = Agent(name='lead-orchestrator', functions=[read_file])
+    responses = iter([
+        SimpleNamespace(content=[ToolUseBlock(type='tool_use', id='read', name='read_file', input=args)]),
+        SimpleNamespace(content=[TextBlock(type='text', text='Done.')]),
+    ])
+    s._call_api = lambda agent: next(responses)
+    s._on_interrupt_requested = lambda: bool(observed)
+    s._execute_loop(agent)
+    assert len(observed) == 1
+    assert store.get_line('c1')['steps'][0] == before

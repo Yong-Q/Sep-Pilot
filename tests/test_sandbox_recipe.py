@@ -214,3 +214,16 @@ def test_csv_preview_preserves_quotes_and_original_row_order():
     table = _csv_review_table(b'material,error_kind\nB,"95% CI, five blocks"\nA,NA\n')
     assert table['rows'] == [['B', '95% CI, five blocks'], ['A', 'NA']]
     assert table['trusted_instructions'] is False
+
+
+def test_provenance_paths_do_not_hide_verified_measurement_rows():
+    from agents.sandbox_recipe import _csv_review_table
+    data = (b'material,CH4_data_path,loading\n'
+            b'B,/home/other/run/b.data,4.3\nA,/home/other/run/a.data,8.1\n')
+    result = _csv_review_table(data)
+    assert result['columns'] == ['material','loading']
+    assert result['rows'] == [['B','4.3'],['A','8.1']]
+    assert not result['complete'] and result['omitted_column_count'] == 1
+    assert '/home' not in str(result)
+    assert _csv_review_table(data.replace(b'8.1',b'/home/private')) is None
+    assert _csv_review_table(data.replace(b'8.1',b'=HYPERLINK(1)')) is None

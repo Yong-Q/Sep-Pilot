@@ -173,18 +173,29 @@ def _csv_review_table(raw):
         return None
     try:
         text = raw.decode("utf-8-sig")
-        if _PRIVATE.search(text) or any(ord(c) < 32 and c not in "\n\r\t" for c in text):
+        if any(ord(c) < 32 and c not in "\n\r\t" for c in text):
             return None
         records = list(csv.reader(io.StringIO(text), strict=True))
         if not 2 <= len(records) <= 33:
             return None
         fields, *rows = records
         if (not 1 <= len(fields) <= 32 or len(fields) != len(set(fields)) or not all(fields)
-                or any(len(row) != len(fields) for row in rows)
-                or any(len(cell) > 160 or cell.lstrip().startswith(("=", "@"))
-                       for row in records for cell in row)):
+                or any(len(row) != len(fields) for row in rows)):
             return None
-        return dict(columns=fields, rows=rows, complete=True, trusted_instructions=False)
+        # Native collectors may include absolute provenance paths alongside
+        # measurements. Never forward those columns or dereference the paths.
+        omit = [i for i, key in enumerate(fields)
+                if re.fullmatch(r"(?:[A-Za-z0-9]+_)*(?:path|filename|directory)", key, re.I)]
+        keep = [i for i in range(len(fields)) if i not in omit]
+        if not keep or any(_PRIVATE.search(k) for k in fields):
+            return None
+        visible = [[r[i] for i in keep] for r in records]
+        if (any(len(cell) > 160 or cell.lstrip().startswith(("=", "@")) or _PRIVATE.search(cell)
+                for row in visible for cell in row)
+                or _PRIVATE.search("\n".join(",".join(row) for row in visible))):
+            return None
+        return dict(columns=visible[0], rows=visible[1:], complete=not omit,
+                    trusted_instructions=False, **({'omitted_column_count': len(omit)} if omit else {}))
     except (UnicodeError, csv.Error):
         return None
 
