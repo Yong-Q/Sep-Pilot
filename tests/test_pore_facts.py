@@ -1,0 +1,62 @@
+from pathlib import Path
+
+import pytest
+
+from agents.parallel_workflow import conflicts, resources_for
+from agents.pore_facts import inspect_pore
+from agents.registry import _build_default_registry
+
+
+def test_pore_inputs_shared_outputs_exclusive(tmp_path):
+    def resources(filename):
+        path = str(tmp_path/filename)
+        return resources_for(dict(tool='run_pore_analysis', arguments=dict(
+            cif_dir=str(tmp_path/'structures'), output_csv=path), expected_outputs=[path]), tmp_path, tmp_path)
+    left = resources('one.csv')
+    assert not any(conflicts(a,b) for a in left for b in resources('two.csv'))
+    assert any(conflicts(a,b) for a in left for b in resources('one.csv'))
+
+
+def test_pore_facts_verify_raw_bytes_outside_csv_dir(tmp_path, monkeypatch):
+    from agents import workload_budget
+    work = tmp_path/'attempt'
+    raw = work/'output/A'
+    raw.mkdir(parents=True)
+    (raw/'A.res').write_text('A.res 12.12345 8 10')
+    (raw/'A.sa').write_text('@ A.sa Unitcell_volume: 900 Density: 0.5 ASA_A^2: 310 ASA_m^2/cm^3: 123 ASA_m^2/g: 246')
+    (raw/'A.volpo').write_text('@ A.volpo Unitcell_volume: 900 Density: 0.5 POAV_A^3: 100 POAV_Volume_fraction: 0.1 POAV_cm^3/g: 0.2\nPROBE_OCCUPIABLE___RESULT: A.volpo 0.5 1.4 3000 0.1')
+    table = tmp_path/'table.csv'
+    table.write_text('cif_name,di_A,df_A,dif_A,density_g_cm3,vsa_m2_cm3,gsa_m2_g,pore_vol_cm3_g,void_fraction\n'
+                     f'A,{12.12345:.4f},8,10,0.5,123,246,0.2,0.1\n')
+    args = dict(output_csv=str(table), probe_radius=1.4, n_samples=3000)
+    receipt = dict(output_csv=str(table), work_dir=str(work), n_mofs=1)
+    original = workload_budget.os.open
+    attempts = []
+    def transient(*a, **kw):
+        if str(a[0]) == 'table.csv':
+            attempts.append(a[0])
+        if str(a[0]) == 'table.csv' and len(attempts)==1:
+            raise BlockingIOError
+        return original(*a, **kw)
+    monkeypatch.setattr(workload_budget.os, 'open', transient)
+    facts = inspect_pore(tmp_path, work, args, receipt)
+    assert len(attempts) >= 2 and facts['completed'] == 1
+    assert facts['rows'][0]['df_A'] == '8' and len(facts['raw_sources']) == 3
+    with pytest.raises(ValueError, match='probe radius'):
+        inspect_pore(tmp_path, work, dict(args, probe_radius=2.), receipt)
+    (raw/'A.res').write_text('A.res 12.12345 9 10')
+    with pytest.raises(ValueError, match='df_A'):
+        inspect_pore(tmp_path, work, args, receipt)
+
+
+def test_explicit_memory_reaches_submit_adapter(monkeypatch, tmp_path):
+    from agents import registry
+    captured = {}
+    monkeypatch.setattr(registry.slurm, 'submit_and_return',
+                        lambda **args: captured.update(args) or dict(submitted=False))
+    tool = _build_default_registry()
+    args = dict(command='echo ok', work_dir=str(tmp_path), memory_mb=8192)
+    assert not tool.validate_params('submit_job', args)
+    tool.execute_dict('submit_job', args)
+    assert captured['memory_mb'] == 8192
+    assert tool.validate_params('submit_job', dict(args, memory_mb=0))

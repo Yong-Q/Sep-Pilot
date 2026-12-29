@@ -177,3 +177,24 @@ def test_dft_nonfinite_energy_requires_recovery(tmp_path):
 
     assert dossier["verdict"] == "recover"
     assert dossier["counts"]["failed"] == 1
+
+
+def test_concurrent_validation_returns_one_canonical_record(tmp_path, monkeypatch):
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from agents import result_validation as rv
+    work = tmp_path/'work'
+    work.mkdir()
+    (work/'value.txt').write_text('measurement')
+    node = generic_node(work)
+    wait = threading.Barrier(2)
+    publish = rv.write_validation_evidence
+    def simultaneous(*args):
+        wait.wait(timeout=5)
+        return publish(*args)
+    monkeypatch.setattr(rv, 'write_validation_evidence', simultaneous)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b = pool.map(lambda _: rv.build_validation_dossier(node, 'same', tmp_path/'evidence'), range(2))
+    assert a == b == json.loads(Path(a['evidence_path']).read_text())['result']
+    assert len(list((tmp_path/'evidence').iterdir())) == 1

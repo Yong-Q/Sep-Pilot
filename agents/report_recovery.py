@@ -63,7 +63,8 @@ class _OwnedFiles:
             for part in parts[:-1]:
                 following=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
                 os.close(parent);parent=following
-            fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+            from .workload_budget import open_observation
+            fd=open_observation(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
             before=os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):raise ValueError('recovery evidence must be a regular file')
             if before.st_size>_MAX_FILE:raise ValueError('recovery evidence exceeds bounded file size')

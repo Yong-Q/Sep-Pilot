@@ -49,7 +49,8 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
     native_kind = native_inspection_kind(node.get('contract'))
     is_cdft = native_kind == 'cdft_native'
     local = (node.get('contract') or {}).get('tool') in {'run_analysis_sandbox', 'compare_paired_metrics'}
-    if native_kind is None and not local:
+    pore = (node.get('contract') or {}).get('tool') == 'run_pore_analysis'
+    if native_kind is None and not local and not pore:
         return {'status': 'unsupported', 'read_only': True, 'executed': False,
                 'step_id': step_id, 'error': 'native result inspection is not implemented for this tool/action',
                 'supported_capabilities': {'run_gcmc_isotherm':['native_results'],'run_gcmc_batch':['native_results'],
@@ -102,6 +103,19 @@ def inspect_workflow_result(runtime, step_id, *, expected_token=None, control_va
             raise ValueError('owned result inspection was superseded or its native attempt changed')
 
     current()
+    if pore:
+        observation = dict(step_id=step_id, read_only=True, no_resubmission=True,
+                           node_status=node['status'], job_ids=node.get('job_ids') or [])
+        if node['status'] not in {'prefinish', 'succeeded'}:
+            return dict(observation, status='not_ready')
+        from .scientific_review import native_result_sources
+        sources = native_result_sources(state, runtime.root/'evidence', selected_steps={step_id})
+        facts = sources[0]['method_facts'].get('pore_native') if len(sources)==1 else None
+        if not facts:
+            raise ValueError('No verified Zeo++ results for this attempt')
+        current()
+        return dict(observation, status='inspected', method_facts={'pore_native':facts},
+                    evidence_call_id=sources[0]['call_id'], scientific_acceptance_unchanged=True)
     if local:
         result = _inspect_analysis(runtime, state, step_id, goal)
         current()

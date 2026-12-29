@@ -39,7 +39,8 @@ def sources_unchanged(references, max_bytes=64*1024*1024):
         path=Path(name)
         try:
             if not path.is_absolute() or path.resolve(strict=True)!=path: return False
-            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            from .workload_budget import open_observation
+            fd=open_observation(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             try:
                 before=os.fstat(fd)
                 if not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=remaining: return False
@@ -70,7 +71,8 @@ def source_link_identities(references, max_bytes=64*1024*1024):
         for name,expected in references:
             path=Path(name)
             if not path.is_absolute() or path.resolve(strict=True)!=path:return None
-            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            from .workload_budget import open_observation
+            fd=open_observation(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             try:
                 info=os.fstat(fd);visible=os.stat(path,follow_symlinks=False)
                 identity=lambda value:(value.st_dev,value.st_ino,value.st_size,value.st_mtime_ns,value.st_ctime_ns)
@@ -101,7 +103,8 @@ def persist_draft(evidence_root,draft,text,event):
     if len(raw)>4*1024*1024: raise ValueError('answer draft exceeds bounded evidence size')
     try: fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     except FileExistsError:
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        from .workload_budget import open_observation
+        fd=open_observation(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         try:
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 4*1024*1024:

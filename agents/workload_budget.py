@@ -25,6 +25,19 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def open_observation(path, flags, *, dir_fd=None):
+    """Bound transient shared-file lease conflicts without following links."""
+    import time
+    for wait in (0, .04, .10, .25, .5, 1, 2):
+        if wait:
+            time.sleep(wait)
+        try:
+            return os.open(path, flags, dir_fd=dir_fd)
+        except BlockingIOError:
+            if wait == 2:
+                raise
+
+
 def _owned_fd(root, path, directory=False):
     root, path = Path(root), Path(path)
     if not root.is_absolute() or not path.is_absolute() or '..' in path.parts or root.is_symlink():
@@ -36,7 +49,7 @@ def _owned_fd(root, path, directory=False):
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             if index < len(relative.parts)-1 or directory:
                 flags |= os.O_DIRECTORY
-            child = os.open(part, flags, dir_fd=fd)
+            child = open_observation(part, flags, dir_fd=fd)
             os.close(fd); fd = child
         return fd
     except BaseException:
@@ -45,7 +58,7 @@ def _owned_fd(root, path, directory=False):
 
 
 def _fact(fd, name):
-    child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    child = open_observation(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     try:
         before = os.fstat(child)
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_FILE_BYTES:

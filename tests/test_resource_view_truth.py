@@ -105,3 +105,36 @@ def test_unreviewed_budget_is_not_presented_as_success():
     step = authoritative_line(line, state)['steps'][0]
     assert not step['done']
     assert step['effective_resource_receipt_status'] == 'unreviewed'
+
+
+@pytest.mark.parametrize('tool', ['run_pore_analysis', 'submit_job'])
+@pytest.mark.parametrize('fault', ['none','receipt','cpu','epoch','evidence','allocation'])
+def test_legacy_scheduler_receipt_requires_identical_review(tool, fault):
+    line, state = fixture()
+    n = state['nodes']['submit']
+    for contract in [line['steps'][0], n['contract']]:
+        contract.update(tool=tool, arguments=dict(cpus_per_task=1, memory_mb=1536))
+    n.update(effective_arguments=dict(cpus_per_task=1, memory_mb=1536), origin_goal_version=1)
+    alloc = n['resource_allocation']
+    alloc['goal_version'] = 1
+    review = n['resource_review'] = dict(status='ready', resource_review_id='new',
+        evidence_call_ids=['review'], resource_allocations={'submit':copy.deepcopy(alloc)})
+    if fault == 'receipt': review['resource_review_id'] = 'different'
+    if fault == 'cpu': n['effective_arguments']['cpus_per_task'] = 2
+    if fault == 'epoch': n['origin_goal_version'] = 2
+    if fault == 'evidence': review['evidence_call_ids'] = []
+    if fault == 'allocation': review['resource_allocations']['submit']['memory_mb'] = 4000
+    assert workflow_completion(line, state, line['steps'], 1)['ok'] == (fault == 'none')
+
+
+@pytest.mark.parametrize('action', ['inputs', 'collect', 'submit'])
+def test_stale_planning_id_is_not_a_local_allocation(action):
+    line, state = fixture()
+    node = state['nodes']['submit']
+    args = dict(action=action, resource_review_id='planning')
+    for contract in (node['contract'], line['steps'][0]):
+        contract['arguments'] = dict(args)
+    node.update(effective_arguments=dict(args), job_ids=[], resource_allocation={})
+    assert workflow_completion(line, state, line['steps'], 1)['ok'] == (action != 'submit')
+    node['effective_arguments']['resource_review_id'] = 'other'
+    assert not workflow_completion(line, state, line['steps'], 1)['ok']

@@ -767,6 +767,17 @@ class Session:
             unique_sources.setdefault(identity, source)
         native_sources = list(unique_sources.values())
         if self._evidence_root:
+            from .scientific_review import cdft_delivery_source
+            for index, source in enumerate(native_sources):
+                if source.get('method_facts', {}).get('cdft_native', {}).get('original_input_facts'):
+                    try:
+                        native_sources[index] = cdft_delivery_source(
+                            source, runtime['nodes'][source['step_id']], self._evidence_root.parent)
+                    except (KeyError, TypeError, ValueError, OSError):
+                        # Preserve the unresolved path so final verification fails closed.
+                        required.add(source['step_id'])
+                        native_sources[index] = None
+            native_sources = [source for source in native_sources if source is not None]
             from .membrane_results import reviewed_batch
             for source in native_sources:
                 facts = source.get("method_facts", {}).get("membrane_native")
@@ -1577,8 +1588,9 @@ class Session:
                 self._checkpoint('resource_plan_waiting')
                 return {'ok':False,'status':'waiting_resources','retryable':True,'executed':False,'resource_review':resource_receipt,
                         'next_action':'Resource agent owns allocation. Preserve the candidate and obtain fresh resource evidence; do not ask the user for RAM or alter science.'}
+            reviewed_steps = {item['step_id'] for item in resource_nodes}
             for change in changes:
-                if change.get('operation')=='upsert' and change.get('node',{}).get('tool')=='run_cdft':
+                if change.get('operation') == 'upsert' and change.get('step_id') in reviewed_steps:
                     change['node']['arguments']['resource_review_id']=resource_receipt['resource_review_id']
                     allocation = resource_receipt.get('resource_allocations', {}).get(change['step_id'], {})
                     if allocation.get('budget_final') is False:
@@ -2433,17 +2445,21 @@ class Session:
                 results = []
                 completed_decision = False
                 for call in calls:
+                    params = call.input
                     if call.name not in allowed:
                         raw = {'blocked': True, 'reason': 'supervisor is read-only; no writes/submissions/handoffs'}
                     else:
-                        issues = self.registry.validate_params(call.name, call.input)
+                        if call.name == 'supervisor_decision':
+                            from .scientific_review import normalize_review_envelope
+                            params = normalize_review_envelope(params)
+                        issues = self.registry.validate_params(call.name, params)
                         if issues:
                             raw = {'error': 'supervisor parameters invalid', 'issues': issues,
                                    'input_schema': self.registry.get(call.name).input_schema}
                         elif call.name == 'supervisor_decision':
-                            missing_verdict = event.get('kind') == 'scientific_review' and 'scientific_review' not in call.input
+                            missing_verdict = event.get('kind') == 'scientific_review' and 'scientific_review' not in params
                             missing_source = (event.get('kind') == 'scientific_review' and verification_tools
-                                and (bool(missing_families()) if required_families else not verified_sources) and (call.input.get('scientific_review', {}).get('passed') is True
+                                and (bool(missing_families()) if required_families else not verified_sources) and (params.get('scientific_review', {}).get('passed') is True
                                     or not self._supervisor_finalizing))
                             if missing_verdict or missing_source:
                                 raw = {'error': 'scientific_review requires a structured verdict backed by successful independent source evidence' if missing_source else 'scientific_review event requires a structured passed/issues verdict',
@@ -2451,10 +2467,10 @@ class Session:
                                        'missing_evidence_families': missing_families(),
                                        'input_schema': self.registry.get('supervisor_decision').input_schema}
                                 content = json.dumps(raw, ensure_ascii=False)
-                                self.memory.record_tool_call('supervisor', call.name, call.input, content, failed=True)
+                                self.memory.record_tool_call('supervisor', call.name, params, content, failed=True)
                                 results.append({'type':'tool_result','tool_use_id':call.id,'content':content})
                                 continue
-                            decision = dict(call.input)
+                            decision = dict(params)
                             raw = {'ok': True, 'delivered_to': 'main_chat'}
                             completed_decision = True
                             delivered_verdict = True
@@ -2463,13 +2479,13 @@ class Session:
                         elif call.name == 'lifecycle_state':
                             raw = self._lifecycle_state()
                         elif call.name == 'task_line_query':
-                            raw = self._task_line_query(**call.input)
+                            raw = self._task_line_query(**params)
                         else:
-                            raw = self.registry.execute_dict(call.name, call.input)
+                            raw = self.registry.execute_dict(call.name, params)
                     content = json.dumps(raw, ensure_ascii=False, default=str)
-                    self.memory.record_tool_call('supervisor', call.name, call.input, content,
+                    self.memory.record_tool_call('supervisor', call.name, params, content,
                                                  failed=bool(failure_reason(raw)))
-                    if call.name in verification_tools and (verified_evidence_family(call.name, call.input, raw, native_sources, self._evidence_root)
+                    if call.name in verification_tools and (verified_evidence_family(call.name, params, raw, native_sources, self._evidence_root)
                             if required_families else is_source_result(call.name, raw)):
                         verified_sources.append(self.memory.tool_call_log[-1]['call_id'])
                         self._scientific_source_required = bool(missing_families()) if required_families else False
@@ -2489,6 +2505,8 @@ class Session:
         decision = self._audit_supervisor_decision(decision, event)
         if event.get('kind') == 'scientific_review' and 'scientific_review' not in decision:
             decision['scientific_review'] = {'passed': False, 'issues': ['scientific review incomplete; no structured verdict obtained']}
+            if not delivered_verdict:
+                decision['reason'] = '监督智能体未返回可验证的审核结论，现有结果已保留。'
         decision['evidence_calls'] = self.memory.tool_call_log[start:]
         if verification_tools:
             self.context['scientific_review_source'] = {'scope': source_scope, 'call_ids': verified_sources}
@@ -5800,7 +5818,12 @@ class Session:
                 # Early warning at 2/3 capacity
                 if _segment_total_tools >= int(_MAX_TOTAL_TOOLS_PER_SEGMENT * 0.67):
                     print(f"  ⚠️ Tool budget approaching: {_segment_total_tools}/{_MAX_TOTAL_TOOLS_PER_SEGMENT}", flush=True)
-                if _segment_total_tools >= _MAX_TOTAL_TOOLS_PER_SEGMENT:
+                # Reserve a bounded planning window after expensive preflight
+                # reads. These controls still validate scope and authorization.
+                planning = (agent.name == 'lead-orchestrator' and self._on_workflow_start
+                            and tc.name in {'record_workflow_draft', 'propose_workflow_patch',
+                                            'apply_workflow_patch', 'execute_workflow'})
+                if _segment_total_tools >= _MAX_TOTAL_TOOLS_PER_SEGMENT + (3 if planning else 0):
                     print(f"  🛑 Total tool budget exhausted: {_segment_total_tools}/{_MAX_TOTAL_TOOLS_PER_SEGMENT} tools in this segment", flush=True)
                     tool_results.append({
                         "type": "tool_result",

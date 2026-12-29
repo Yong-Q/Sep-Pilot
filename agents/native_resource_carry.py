@@ -256,12 +256,32 @@ def view_contract_status(state, step_id, incoming, current_goal=None, advisory_c
                'num_processes': 'cpus', 'cpus_per_task': 'cpus',
                'resource_review_id': 'resource_review_id'}
     claimed_resources = sorted(set(effective).intersection(mapping)) if isinstance(effective, dict) else []
+    # Historical mixed cDFT plans copied the submit receipt to sibling
+    # preprocessing/collection nodes. Those actions never acquired a lease.
+    if (canonical['tool'] == 'run_cdft' and baseline.get('action') in {'inputs', 'collect'}
+            and claimed_resources == ['resource_review_id'] and not node.get('job_ids')
+            and not allocation and effective['resource_review_id'] == baseline.get('resource_review_id')
+            and effective['resource_review_id'] == approved.get('resource_review_id')):
+        claimed_resources = []
     receipt_status = 'not_recorded'
     if claimed_resources:
         receipt_status = 'unreviewed'
         if allocation.get('budget_final') is True and allocation.get('evidence_call_ids'):
             checks = [effective[k] == allocation.get(mapping[k]) for k in claimed_resources]
-            receipt_status = ('recorded_review' if effective.get('resource_review_id')
+            # Older adapters stored the signed-off allocation beside the
+            # arguments. Require the exact original review and its evidence.
+            review = node.get('resource_review') or {}
+            legacy = (canonical['tool'] in {'run_pore_analysis', 'submit_job'}
+                      and 'resource_review_id' not in effective and 'resource_review_id' not in baseline
+                      and isinstance(review, dict) and review.get('status') == 'ready'
+                      and bool(allocation.get('resource_review_id'))
+                      and review.get('resource_review_id') == allocation['resource_review_id']
+                      and review.get('evidence_call_ids') == allocation['evidence_call_ids']
+                      and isinstance(review.get('resource_allocations'), dict)
+                      and review['resource_allocations'].get(step_id) == allocation
+                      and type(node.get('origin_goal_version')) is int
+                      and allocation.get('goal_version') == node['origin_goal_version'])
+            receipt_status = ('recorded_review' if (effective.get('resource_review_id') or legacy)
                               and all(checks) else 'inconsistent')
     # Walltime is a declared limit, not an observed CPU/RAM allocation. A
     # completed legacy adapter may retain it without copying context-injected

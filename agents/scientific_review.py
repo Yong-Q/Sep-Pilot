@@ -9,6 +9,18 @@ SCIENCE_TOOLS = frozenset({
 })
 
 
+def normalize_review_envelope(params):
+    """Move uniquely misplaced advice. Never supply a verdict or alter its evidence."""
+    if not isinstance(params, dict) or 'suggested_changes' in params:
+        return params
+    verdict = params.get('scientific_review')
+    if not isinstance(verdict, dict) or 'suggested_changes' not in verdict:
+        return params
+    corrected = dict(verdict)
+    suggestions = corrected.pop('suggested_changes')
+    return dict(params, scientific_review=corrected, suggested_changes=suggestions)
+
+
 def is_source_result(tool, result):
     """A measured mismatch is valid negative evidence, not a failed read."""
     if not isinstance(result, dict): return False
@@ -107,7 +119,8 @@ def _owned_native_json(path, evidence_root, max_bytes=2 * 1024 * 1024):
             raise ValueError('symlink native evidence')
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        from .workload_budget import open_observation
+        fd = open_observation(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     except BaseException:
         os.close(directory)
         raise
@@ -459,6 +472,12 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                 continue
             observations=[]
             facts = dossier.get('method_facts') or {}
+            if expected['tool'] == 'run_pore_analysis' and facts.get('pore_native'):
+                from .pore_facts import inspect_pore
+                from .result_validation import _result_root
+                if inspect_pore(root.parent, _result_root(node), node['contract']['arguments'],
+                                node['result']) != facts['pore_native']:
+                    continue
             if (expected['tool']=='ml_train' and
                     (node.get('node_verification') or {}).get('native_receipt')):
                 from .ml_completion import training_review_facts
@@ -608,3 +627,27 @@ def native_inspection_sources(calls, state, evidence_root, answer=None):
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return found
+
+
+def cdft_delivery_source(source, node, root):
+    """Anchor relative native inventory entries only on the review copy."""
+    import copy
+    result = copy.deepcopy(source)
+    facts = result['method_facts']['cdft_native']
+    args = node.get('effective_arguments') or node['contract']['arguments']
+    folder = Path(args['input_dir'])
+    work = Path(facts['work_dir'])
+    for directory in (folder, work):
+        if (not directory.is_absolute() or '..' in directory.parts
+                or not directory.is_relative_to(root) or directory.resolve(strict=True) != directory):
+            raise ValueError('Unowned cDFT source directory')
+    if str(work) != node['result']['work_dir']:
+        raise ValueError('cDFT attempt directory changed')
+    for item in facts['original_input_facts']['inputs']:
+        name = item['path']
+        if not name or Path(name).name != name or name in {'.', '..'}:
+            raise ValueError('Invalid cDFT input identity')
+        item['path'] = str(folder / name)
+    if facts.get('collected_csv_sha256'):
+        result['collected_table'] = dict(path=str(work/'results.csv'), sha256=facts['collected_csv_sha256'])
+    return result

@@ -772,6 +772,12 @@ def resources_for(node, project_root, conversation_root):
     explicit_scoped = (tool in {*MEMBRANE_TOOLS, 'run_cdft', 'run_xtb_optimize', 'generate_structure', 'build_guest_forcefield',
                                 'run_gcmc_batch', 'stage_cif_subset', 'analyze_gcmc_screening', 'submit_job'}
                        and any(args.get(key) for key in ('job_work_dir', 'output_dir', 'work_dir')))
+    # Zeo++ stages raw files in a directory derived from step and attempt.
+    # Keep the explicit CSV lock and read leases, not a session-wide writer.
+    if (tool == 'run_pore_analysis' and args.get('output_csv')
+            and Path(args['output_csv']).is_absolute()
+            and Path(args['output_csv']).resolve().is_relative_to(Path(conversation_root).resolve())):
+        explicit_scoped = True
     # Compiled fragments publish one immutable file per source. The ordinary
     # output and explicit locks above/below still serialize overlapping paths.
     if (tool == 'generate_scientific_report' and node.get('report_role') == 'fragment'

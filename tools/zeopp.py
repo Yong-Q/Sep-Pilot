@@ -143,6 +143,9 @@ def submit_pore_analysis(
     work_dir: Optional[str] = None,
     partition: str = "compute",
     walltime: str = "01:00:00",
+    nodelist: str = "",
+    memory_mb: Optional[int] = None,
+    cpus_per_task: Optional[int] = None,
 ) -> dict:
     """提交 Zeo++ 孔特征计算 —— 一个调用 = 一个 SLURM job。
 
@@ -193,7 +196,7 @@ def submit_pore_analysis(
     sys.path.insert(0, str(_SDK_ROOT))
     from agents.watch_context import get_context
     allocation = get_context().get('resource_allocation') or {}
-    cpus = min(n_threads, n_mofs)
+    cpus = cpus_per_task if cpus_per_task is not None else min(n_threads, n_mofs)
     if allocation.get('resource_review_id'):
         cpus = allocation.get('cpus')
         if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
@@ -289,6 +292,7 @@ def submit_pore_analysis(
         command=command,
         work_dir=work_dir,
         partition=partition,
+        nodelist=nodelist, memory_mb=memory_mb,
         cpus_per_task=cpus,
         walltime=walltime,
     )

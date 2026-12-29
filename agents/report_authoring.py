@@ -233,7 +233,8 @@ def _read(root, path, budget):
     rel = _relative(root, path)
     parent, name = _open_parent(root, rel)
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        from .workload_budget import open_observation
+        fd = open_observation(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
             before = os.fstat(fd)
             if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()

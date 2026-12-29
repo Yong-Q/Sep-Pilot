@@ -99,3 +99,13 @@ def test_pipeline_cannot_silently_drop_an_explicit_output_acceptance_floor(tmp_p
 def test_prior_returned_result_without_a_job_is_still_an_executed_pipeline(tmp_path):
     root,node,changes=case(tmp_path)
     with pytest.raises(WorkflowContractError):compile_case(tmp_path,changes,source_evidence={'adsorb':{'status':'pending','result':{'n_inputs':49}}})
+
+
+def test_default_output_echo_uses_managed_attempt_binding(tmp_path):
+    root, node, changes = case(tmp_path)
+    default = str(Path(node['arguments']['job_work_dir']) / 'results.csv')
+    node['arguments']['output'] = default
+    node['expected_outputs'] = [default]
+    nodes = {c['step_id']:c['node'] for c in compile_case(tmp_path,changes).changes}
+    assert 'output' not in nodes['adsorb']['arguments']
+    assert nodes['adsorb']['expected_outputs'] == [{'kind':'file', 'path':default}]

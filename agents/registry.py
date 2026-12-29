@@ -927,6 +927,7 @@ def _exec_pore_analysis(p: Dict[str, Any]) -> Any:
         probe_radius=probe_radius,
         n_samples=n_samples,
         output_csv=output_csv or None,
+        **{k: p[k] for k in ('partition','nodelist','memory_mb','walltime','cpus_per_task') if k in p},
     )
 
     # 自动注册 JobWatch：作业完成/失败时唤醒对应会话，并把 job_id
@@ -2181,7 +2182,7 @@ def _exec_submit_job(p: Dict[str, Any]) -> Any:
             "work_dir": work_dir,
         }
 
-    resources = {k: p[k] for k in ('partition', 'cpus_per_task', 'walltime', 'nodelist') if k in p}
+    resources = {k: p[k] for k in ('partition', 'cpus_per_task', 'walltime', 'nodelist', 'memory_mb') if k in p}
     result = slurm.submit_and_return(job_name=job_name, command=command, work_dir=work_dir, mode=mode, **resources)
     result.setdefault('work_dir', str(Path(work_dir).resolve()))
     # Auto-register generic jobs too (e.g. cDFT / PACMAN / custom commands).
@@ -3342,12 +3343,18 @@ _SCHEMAS = {
         },
     },
     "run_pore_analysis": {
-        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。-res 同时返回 LCD (Di) 和 PLD (Df)，按各材料所需指标选列。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），用 check_job 查状态、用 inspect_run 读CSV。批量CIF时仍是单job（内部xargs并行）。",
+        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。-res 同时返回 LCD (Di) 和 PLD (Df)，按各材料所需指标选列。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），系统自动监控，完成后用 inspect_workflow_result 核对原始文件及 CSV。批量CIF时仍是单job（内部xargs并行）。",
         "schema": {
             "type": "object",
             "properties": {
+                "resource_review_id": {"type":"string","minLength":1,"description":"SDK-assigned resource receipt. Omit from plans."},
                 "cif_path": {"type": "string", "description": "单个 CIF 路径（与 cif_dir 二选一，只给一个）"},
                 "cif_dir": {"type": "string", "description": "含 .cif 的目录，批量计算（内部一个 job）"},
+                "partition": {"type":"string","pattern":"^[A-Za-z0-9_-]+$"},
+                "nodelist": {"type":"string","pattern":"^[A-Za-z0-9_.,\\[\\]-]+$"},
+                "memory_mb": {"type":"integer","minimum":64},
+                "cpus_per_task": {"type":"integer","minimum":1},
+                "walltime": {"type":"string","pattern":"^(?:[0-9]+-)?[0-9]+:[0-5][0-9]:[0-5][0-9]$"},
                 "probe_radius": {"type": "number", "description": "探针半径 Å（默认1.525=He；CO2 用 1.65）"},
                 "n_samples": {"type": "integer", "description": "MC 采样数（默认 5000）"},
                 "output_csv": {"type": "string", "description": "结果 CSV 路径（默认 {work_dir}/pore_results.csv）"},
@@ -3595,11 +3602,13 @@ _SCHEMAS = {
         "schema": {
             "type": "object",
             "properties": {
+                "resource_review_id": {"type":"string","minLength":1,"description":"SDK-assigned resource receipt. Omit from plans."},
                 "job_name": {"type": "string", "description": "SLURM job name (default 'generic_job')"},
                 "command": {"type": "string", "description": "Shell command the job runs. IMPORTANT: pass the FULL command as ONE string, including any semicolons/redirects. Example: 'cd /scratch && python run.py > out.log 2>&1'"},
                 "work_dir": {"type": "string", "description": "Directory for the submit.sh + job logs (created if missing). Default: project tmp/"},
                 "mode": {"type": "string", "enum": ["local", "remote", "auto"], "description": "local = sbatch on this node; remote = ssh to SLURM host; auto = local first then remote. Default 'local'."},
                 "partition": {"type": "string", "description": "SLURM partition (default 'compute')"},
+                "memory_mb": {"type": "integer", "minimum": 64, "description": "Total requested job memory in MiB, subject to resource review."},
                 "cpus_per_task": {"type": "integer", "description": "CPUs per task (default 4)"},
                 "nodelist": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.,\\[\\]-]+$", "description": "Optional scheduler node constraint; select only from fresh resource_health.node_inventory facts and matching partition. Never use the login node for compute."},
                 "walltime": {"type": "string", "description": "Walltime, e.g. '04:00:00'"},
@@ -4047,7 +4056,7 @@ _SCHEMAS = {
         "schema":{"type":"object","properties":{"step_id":{"type":"string","minLength":1},"timeout_seconds":{"type":"integer","minimum":1},"walltime":{"type":"string","pattern":"^[0-9]+:[0-5][0-9]:[0-5][0-9]$"}},"required":["step_id","timeout_seconds","walltime"],"additionalProperties":False},
     },
     "inspect_workflow_result": {
-        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports GCMC, cDFT submit, membrane models, run_analysis_sandbox artifacts and compare_paired_metrics. Local results return not_ready until completed. Block count does not establish convergence.",
+        "description": "Read fresh native facts for this Session's owned terminal workflow step, including GCMC statistical block indices. Does not submit, recalculate, finish, change contracts, or modify the ledger. Supports run_pore_analysis, GCMC, cDFT submit, membrane models, run_analysis_sandbox artifacts and compare_paired_metrics. Local results return not_ready until completed. Block count does not establish convergence.",
         "schema": {"type": "object", "properties": {"step_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["step_id"], "additionalProperties": False},
     },
     "inspect_runtime": {

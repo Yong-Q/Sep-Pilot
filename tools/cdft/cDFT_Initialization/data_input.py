@@ -65,6 +65,16 @@ def _load_uff_def(gas, uff_dir):
         raise FileNotFoundError(f'UFF definition not found: {path}')
     with open(path) as f:
         content = f.read()
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    try:
+        split = next(i for i, line in enumerate(lines) if line.startswith('Number_of_solvent_atoms'))
+        for block in (lines[:split], lines[split:]):
+            count = int(block[1])
+            if count <= 0 or count != len(block[3:]) or any(len(row.split()) != 4 for row in block[3:]):
+                raise ValueError(f'{block[0]} declares {count} rows, found {len(block[3:])}')
+    except (ValueError, IndexError, StopIteration) as error:
+        raise ValueError(f'Invalid guest definition {gas} in {path}: {error}. '
+                         'Verify the original force field before generating inputs.') from error
     return content.strip()
 
 
@@ -315,6 +325,7 @@ def generate_cdft_inputs(
         if not os.path.exists(uff_path):
             raise FileNotFoundError(f"UFF def not found: {uff_path}")
 
+    definitions = {}
     generated_files = []
 
     dataset = _cif_dataset(cif_dir)
@@ -429,7 +440,9 @@ def generate_cdft_inputs(
 
             # UFF full-atom solvent blocks (Kind_of_solvent_atoms per gas)
             for g in gases:
-                uff = _load_uff_def(g, _UFF_DIR)
+                if g not in definitions:
+                    definitions[g] = _load_uff_def(g, _UFF_DIR)
+                uff = definitions[g]
                 # Write only the Kind_of_solvent_atoms section (first part of .def)
                 for line in uff.split('\n'):
                     if line.startswith('Number_of_solvent_atoms'):
@@ -438,7 +451,7 @@ def generate_cdft_inputs(
 
             # Number_of_solvent_atoms blocks per gas
             for gi, g in enumerate(gases):
-                uff = _load_uff_def(g, _UFF_DIR)
+                uff = definitions[g]
                 lines = uff.split('\n')
                 in_num = False
                 for line in lines:

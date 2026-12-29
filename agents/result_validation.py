@@ -414,6 +414,19 @@ def _profile_results(node: dict[str, Any], root: Path, inventory: dict[str, Any]
         return dict(counts=dict(attempted=1, succeeded=1, failed=0), success_ratio=1,
                     required_success_ratio=1, successful_artifacts=[str(root / RESULT)],
                     failed_items=[], method_facts={"membrane_native": facts}, verdict="pass")
+    if tool == 'run_pore_analysis' and (node.get('result') or {}).get('n_mofs'):
+        from .pore_facts import inspect_pore
+        try:
+            pore = inspect_pore(owned_root, root, arguments, node['result'])
+        except (OSError, ValueError, IndexError, TypeError, KeyError, csv.Error) as error:
+            return dict(counts=dict(attempted=1, succeeded=0, failed=1), success_ratio=0,
+                        required_success_ratio=1, successful_artifacts=[], method_facts={},
+                        failed_items=[dict(path='pore CSV', reason=str(error))], verdict='invalid')
+        total, done = pore['attempted'], pore['completed']
+        return dict(counts=dict(attempted=total, succeeded=done, failed=total-done),
+                    success_ratio=done/total, required_success_ratio=1,
+                    successful_artifacts=[pore['source']['path']], failed_items=[],
+                    method_facts={'pore_native':pore}, verdict='pass' if total==done else 'recover')
     sample_by_path = {sample["path"]: sample for sample in samples}
     if tool in {'run_gcmc_isotherm', 'run_gcmc_batch'}:
         from .gcmc_results import inspect_gcmc_results
@@ -563,6 +576,8 @@ def _identity(node: dict[str, Any], attempt_id: str, inventory: dict[str, Any]) 
         "root": inventory["root"], "files": inventory["files"],
         "escaped_paths": inventory["escaped_paths"], "truncated": inventory["truncated"],
     }
+    if (node.get('contract') or {}).get('tool') == 'run_pore_analysis':
+        payload['pore_evidence_version'] = 1
     if (node.get('contract') or {}).get('tool') == 'run_cdft':
         payload['cdft_completion_policy_version'] = 1
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
@@ -582,9 +597,20 @@ def write_validation_evidence(evidence_root: Path, dossier: dict[str, Any], evid
         "params": {"step_id": dossier["step_id"], "path": dossier["inventory"]["root"]},
         "result": dossier,
     }
-    temporary = evidence_root / f".{evidence_call_id}.{os.getpid()}.tmp"
-    temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
-    os.replace(temporary, path)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=evidence_root,
+                                     prefix=f'.{evidence_call_id}.', suffix='.tmp', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(record, stream, ensure_ascii=False, indent=2, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass  # A concurrent validation of the same attempt published first.
+        finally:
+            temporary.unlink(missing_ok=True)
     return path
 
 
@@ -633,5 +659,10 @@ def build_validation_dossier(node: dict[str, Any], attempt_id: str, evidence_roo
     if 'completion_status' in profile:
         dossier.update(completion_status=profile['completion_status'],all_materials_valid=profile['all_materials_valid'])
         dossier['reasons'] += profile['method_facts']['cdft_completion']['integrity_errors']
-    write_validation_evidence(Path(evidence_root), dossier, evidence_call_id)
-    return dossier
+    published = write_validation_evidence(Path(evidence_root), dossier, evidence_call_id)
+    # A concurrent writer may have won with a different observation time.
+    # All readers must project the immutable winner, never their private copy.
+    record = json.loads(published.read_text())
+    if record.get('call_id') != evidence_call_id or not isinstance(record.get('result'), dict):
+        raise ValueError('invalid native validation evidence')
+    return record['result']

@@ -417,6 +417,9 @@ def inspect_installation(tool, arguments, config):
         except (OSError,ValueError,TypeError,KeyError,ImportError) as error:
             checks.append({'name':'zeopp_executable','kind':'executable','available':False,
                 'error':str(error)[:2000]})
+    elif tool == 'submit_job':
+        import shutil
+        check('local_slurm_client', shutil.which('sbatch'), 'executable')
     elif tool == 'run_md_optimize':
         for key in ('lammps_executable', 'mpi_executable', 'lammps_interface_executable'):
             check(key, configured(key), 'executable')

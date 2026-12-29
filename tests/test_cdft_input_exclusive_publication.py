@@ -152,3 +152,12 @@ def test_reuse_sees_publication_after_waiting_on_stale_directory_cursor(tmp_path
         result = invoke(generator, source, out)
     assert result.reused_existing_inputs
     assert (out / 'one.dat').samefile(staged / 'one.dat')
+
+
+def test_wrong_guest_site_count_rejected_before_publishing(tmp_path, generator):
+    source = sources(tmp_path,'A')
+    guest = Path(generator._UFF_DIR)/'CO2.def'
+    guest.write_text(guest.read_text().replace('Number_of_solvent_atoms\n1','Number_of_solvent_atoms\n3'))
+    with pytest.raises(ValueError, match='declares 3 rows, found 1'):
+        invoke(generator, source, tmp_path/'out')
+    assert not list((tmp_path/'out').glob('*.dat'))

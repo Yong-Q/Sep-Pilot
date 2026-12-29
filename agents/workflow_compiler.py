@@ -385,6 +385,11 @@ def expand_cdft_pipeline_nodes(changes, conversation_root, existing_steps=(), *,
         if bindings:
             prepare['input_bindings'] = copy.deepcopy(bindings)
         args['action'] = 'submit'
+        # The default results.csv belongs to the scheduler-created child.
+        # An explicit echo of that default must use the same receipt binding.
+        if (args.get('job_work_dir') and args.get('output') ==
+                str(Path(args['job_work_dir']) / 'results.csv')):
+            args.pop('output')
         args.pop('resource_review_id', None)  # New execution contract requires its own native review.
         node['depends_on'] = list(dict.fromkeys(dependencies + [prepare_id]))
         node['input_bindings'] = {**bindings, 'input_dir': {'step_id': prepare_id, 'output_index': 0}}
