@@ -167,7 +167,10 @@ def mixture_trace(text, gases, total_density):
 def _outputs(data,gases):
     lines=data.decode('utf-8',errors='replace').splitlines();values={};active=False
     for line in lines:
-        if 'Molecule' in line and 'Average_density' in line:active=True;continue
+        if 'Molecule' in line and 'Average_density' in line:
+            active = True
+            has_peak = line.split() == ['Molecule', 'Average_density(mol/L)', 'Max_density/bulk']
+            continue
         if not active:continue
         match=re.match(r'^\s*(\d+)\s+(\S+)\s+\((\S+)%\)',line)
         if match:
@@ -176,6 +179,11 @@ def _outputs(data,gases):
             density,percentage=_finite(match[2]),_finite(match[3])
             if density<0 or not 0<=percentage<=100:raise ValueError('invalid native density or percentage')
             values[index]={'density_mol_L':density,'percentage':percentage}
+            peak = line[match.end():].strip()
+            if has_peak and _PRINTED_SCALAR.fullmatch(peak):
+                ratio = float(peak)
+                if math.isfinite(ratio) and ratio >= 0:
+                    values[index]['max_density_over_bulk_dimensionless'] = ratio
     expected=set(range(len(gases)));offset=1 if set(values)==set(range(1,len(gases)+1)) else 0
     if set(values)!={i+offset for i in expected}:raise ValueError('missing or ambiguous native gas densities')
     text='\n'.join(lines);pressure=re.findall(r'Pressure of bulk:\s*(\S+)\s+atm',text)

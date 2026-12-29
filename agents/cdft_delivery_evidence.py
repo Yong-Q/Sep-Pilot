@@ -6,7 +6,7 @@ from pathlib import Path
 import warnings
 
 from .cdft_partial_recovery import prove_completed_attempt
-from .cdft_result_facts import _input_facts, mixture_trace
+from .cdft_result_facts import _input_facts, _outputs, mixture_trace
 from .report_recovery import _OwnedFiles
 from .workload_context import _read_regular
 from .workflow_result_inspection import _cdft_preparation_context, _cdft_resource_context
@@ -183,6 +183,18 @@ def delivery_evidence(state, step, root, native):
                 tail = [line.strip() for line in text.splitlines()[-10:] if line.strip() in markers]
                 logs[name]=dict(path=str(log),sha256=digest,trace=trace,cleanup_messages=tail,
                                 scope='Log markers and printed values alone do not establish convergence.')
+                output = log.with_name('output.dat')
+                expected = material.get('artifacts',{}).get(str(output),{})
+                if 0 < expected.get('size',0) <= 128*1024:
+                    data, sha = _read_regular(output,limit=128*1024)
+                    if sha != expected.get('sha256'):
+                        raise ValueError('native output changed')
+                    parsed = _outputs(data, gases)
+                    ratios = {g:v['max_density_over_bulk_dimensionless'] for g,v in parsed['components'].items()
+                              if 'max_density_over_bulk_dimensionless' in v}
+                    if ratios:
+                        logs[name]['native_peak_ratios'] = dict(path=str(output),sha256=sha,
+                            max_density_over_bulk=ratios,unit='dimensionless', printed_column='Max_density/bulk')
             if logs:
                 observation['solver_log_observations']=logs
         if prep['status']=='matched_preparation_manifest':
