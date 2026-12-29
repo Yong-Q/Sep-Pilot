@@ -10,6 +10,7 @@ import uuid
 
 def _arguments(code):
     names = []
+    shapes = {}
     for call in ast.walk(ast.parse(code)):
         if (
             isinstance(call, ast.Call)
@@ -24,20 +25,34 @@ def _arguments(code):
             ):
                 raise ValueError("unsupported CLI argument")
             names.append((call.lineno, name))
-    return [name for _, name in sorted(names)]
+            if name in shapes:
+                raise ValueError("ambiguous CLI argument")
+            shape = {}
+            for kw in call.keywords:
+                if kw.arg in ("nargs", "action", "metavar"):
+                    # Inspect literal declarations only. Never invoke callbacks or evaluate code.
+                    if isinstance(kw.value, ast.Constant):
+                        shape[kw.arg] = kw.value.value
+                    elif isinstance(kw.value, ast.Tuple) and all(
+                        isinstance(v, ast.Constant) and isinstance(v.value, str) for v in kw.value.elts
+                    ):
+                        shape[kw.arg] = tuple(v.value for v in kw.value.elts)
+            shapes[name] = shape
+    return [name for _, name in sorted(names)], shapes
 
 
 def _argv(code, node, source, workflow):
     """Map common path-only CLIs. Never interpret caller-provided shell commands."""
-    flags = _arguments(code)
+    flags, shapes = _arguments(code)
     items = source["input_sources"]
     if not 1 <= len(items) <= 16:
         raise ValueError("unsupported input count")
     (csv,) = [item for item in items if item["path"].lower().endswith(".csv")]
     paths = [dict(path=csv["path"], input_id="source", format="csv", expected_sha256=csv["sha256"])]
     argv = ["analysis.py"]
-    if len([name for name in flags if not name.startswith("-")]) == 2:
-        return argv + ["/inputs/source.csv", "/output/result.csv"], paths, "result.csv"
+    positional = [name for name in flags if not name.startswith("-")]
+    if positional and len(positional) != 2:
+        raise ValueError("ambiguous positional CLI inputs")
     if not flags:
         raise ValueError("no supported CLI")
     bound = {}
@@ -45,7 +60,7 @@ def _argv(code, node, source, workflow):
         path = Path(item["path"])
         if item == csv:
             continue
-        role = {"solver.log": "log", "input.dat": "cell"}.get(path.name)
+        role = {"solver.log": "log", "input.dat": "cell", "output.dat": "native"}.get(path.name)
         if path.suffix.casefold() == ".cif":
             role, material = "cif", path.stem
         elif role:
@@ -59,9 +74,30 @@ def _argv(code, node, source, workflow):
             dict(path=str(path), input_id=f"source{i}", format="text", expected_sha256=item["sha256"])
         )
     selected = [k for k in ("--results", "--native", "--input", "--input-csv") if k in flags]
-    if len(selected) != 1:
+    if positional and not selected:
+        argv.extend(("/inputs/source.csv", "/output/result.csv"))
+    elif positional or len(selected) != 1:
         raise ValueError("ambiguous CSV argument")
-    argv += [selected[0], "/inputs/source.csv"]
+    else:
+        argv += [selected[0], "/inputs/source.csv"]
+    grouped = {}
+    for name, shape in shapes.items():
+        if shape.get("action") != "append" or shape.get("nargs") != 3:
+            continue
+        fields = shape.get("metavar")
+        if not isinstance(fields, tuple) or len(fields) != 3 or fields[0].upper() not in ("ID","MATERIAL","MOF"):
+            continue
+        roles = {"OUTPUT_DAT": "native", "SOLVER_LOG": "log", "INPUT_DAT": "cell", "CIF": "cif"}
+        if name.startswith("--") and all(col.upper() in roles for col in fields[1:]):
+            grouped[name] = tuple(roles[col.upper()] for col in fields[1:])
+    if grouped:
+        ((name, roles),) = grouped.items()
+        materials = sorted({material for material, _ in bound})
+        if len(set(roles)) != 2 or set(bound) != {(m, r) for m in materials for r in roles}:
+            raise ValueError("material input group is incomplete")
+        for material in materials:
+            argv.extend([name, material, *(bound[material, role] for role in roles)])
+        bound = {}
     for material, role in sorted(bound):
         flag = f"--{material.lower()}-{role}"
         if flag in flags:
@@ -73,32 +109,36 @@ def _argv(code, node, source, workflow):
         elif role == "cell" and "--cell" in flags:
             argv.extend(("--cell", material, bound[material, role]))
         elif role == "log" and ("--solver-log" in flags or "--log" in flags):
-            argv.extend(
-                ("--solver-log" if "--solver-log" in flags else "--log", material, bound[material, role])
-            )
+            name = "--solver-log" if "--solver-log" in flags else "--log"
+            if shapes[name].get("metavar") in ("MATERIAL=PATH", "ID=PATH", "MOF=PATH"):
+                argv.extend([name, material + "=" + bound[material, role]])
+            else:
+                argv.extend([name, material, bound[material, role]])
         else:
             raise ValueError("unsupported file mapping")
-    if "--structure" in flags:
+    if "--structure" in flags or "--bulk-density" in flags:
         (parent,) = node["contract"]["depends_on"]
         producer = workflow["nodes"][parent]
         if producer["contract"]["tool"] != "run_cdft" or producer.get("status") != "succeeded":
             raise ValueError("no finished cDFT producer")
         args = producer.get("effective_arguments") or producer["contract"]["arguments"]
-        (gas,) = args["gases"]
+        (gas,) = args.get("gases") or [args.get("gas")]
         (bulk,) = args["bulk_densities"]
         (job,) = producer["job_ids"]
         for flag, value in (
             ("--gas", gas),
-            ("--temperature", args["temperature"]),
+            ("--temperature", args.get("temperature")),
             ("--bulk-density", bulk),
-            ("--ngrid", args["ngrid"]),
-            ("--dl", args["dl"]),
+            ("--ngrid", args.get("ngrid")),
+            ("--dl", args.get("dl")),
             ("--job-id", job),
         ):
             if flag in flags:
-                if not re.fullmatch("[A-Za-z0-9.+-]{1,40}", str(value)):
+                if value is None or not re.fullmatch("[A-Za-z0-9.+-]{1,40}", str(value)):
                     raise ValueError("unsupported scalar")
                 argv.extend((flag, str(value)))
+    if positional:
+        return argv, paths, "result.csv"
     if "--out" not in flags and "--output" not in flags:
         raise ValueError("unknown output argument")
     databases = [
@@ -111,7 +151,7 @@ def _argv(code, node, source, workflow):
             Path(a["path"]).name for a in source["artifact_observations"] if a["path"].endswith(".csv")
         ]
         return argv + ["--out" if "--out" in flags else "--output", "/tmp/replayed"], paths, csv_out
-    return argv + ["--output", "/output/result.csv"], paths, "result.csv"
+    return argv + ["--output" if "--output" in flags else "--out", "/output/result.csv"], paths, "result.csv"
 
 
 def _differing_columns(original, replay):

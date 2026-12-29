@@ -414,8 +414,11 @@ def merge_results(manifest, retry_attempt, *, root, control_valid=None):
         for gas in gases: row[gas+'_percentage'] = components[gas]['percentage']
         # Keep absent total-density information unknown instead of deriving a
         # different quantity from framework mass or a guessed unit conversion.
-        row['total_density_molec_A3'] = ''
+        row['total_density_molec_A3'] = item['output_facts'].get('total_density_molec_A3', '')
         for gas in gases: row[gas+'_henry_mol_L_atm'] = item['henry_mol_L_atm'][gas]
+        for gas in gases:
+            row[gas+'_max_density_over_bulk_dimensionless'] = components[gas].get(
+                'max_density_over_bulk_dimensionless', '')
         rows.append(row)
     quality = {'schema_version': 1, 'status': 'observed', 'expected_materials_verified': True,
         'expected_materials': sorted(expected), 'gases': gases, 'materials': materials,

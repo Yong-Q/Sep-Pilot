@@ -56,8 +56,22 @@ def verify_input_bytes(root, sources):
 
 
 def _correction_input(source):
-    """Expose bounded CSV schema from the verified audit, never row data."""
+    """Expose bounded format schemas from the verified audit, never row data."""
     item = {key: source.get(key) for key in ('input_id', 'format', 'sandbox_path', 'sha256', 'bytes')}
+    if source.get('format') == 'text':
+        # A legacy results.csv may predate the typed ratio columns. Recognize
+        # the native table layout without sending log text to the model.
+        preview = source.get('preview')
+        text = preview.get('text') if isinstance(preview, dict) else None
+        if (isinstance(text, str) and len(text) <= 6400 and
+                any(line.split() == ['Molecule', 'Average_density(mol/L)', 'Max_density/bulk']
+                    for line in text.splitlines())):
+            item['observed_table_layout'] = {
+                'header': ['Molecule', 'Average_density(mol/L)', 'Max_density/bulk'],
+                'fields': ['component index', 'cell average (mol/L)', '(percentage%)',
+                           'peak density divided by bulk density (dimensionless)'],
+                'scope': 'Recognized syntax only. Verify component order and read values from the input.'}
+        return item
     columns = source.get('columns')
     if source.get('format') != 'csv' or not isinstance(columns, list):
         return item

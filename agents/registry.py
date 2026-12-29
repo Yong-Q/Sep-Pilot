@@ -3356,7 +3356,7 @@ _SCHEMAS = {
         },
     },
     "run_pore_analysis": {
-        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。-res 同时返回 LCD (Di) 和 PLD (Df)，CSV 按 cif_name 标识材料，df_A 为 PLD (Å)，di_A 为 LCD (Å)，gsa_m2_g 为质量比表面积 (m²/g)，vsa_m2_cm3 为体积比表面积 (m²/cm³)。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），系统自动监控，完成后用 inspect_workflow_result 核对原始文件及 CSV。批量CIF时仍是单job（内部xargs并行）。",
+        "description": "Zeo++ 孔结构特征计算（比表面积/孔体积/孔径/空隙率）。执行器固定使用高精度 -ha；properties=all 时 -sa 和 -volpo 的通道半径、探针半径均为 probe_radius，每种结构分别使用 n_samples。提交脚本、完成标记和实际计算参数由验收器核对。-res 同时返回 LCD (Di) 和 PLD (Df)，CSV 按 cif_name 标识材料，df_A 为 PLD (Å)，di_A 为 LCD (Å)，gsa_m2_g 为质量比表面积 (m²/g)，vsa_m2_cm3 为体积比表面积 (m²/cm³)。必填：cif_path 或 cif_dir（二选一）。可选：probe_radius（默认1.525 Å=He，CO2用1.65）、n_samples（默认5000）、output_csv。一个调用=一个SLURM job，提交后立即返回job_id与产物CSV路径（{work_dir}/pore_results.csv），系统自动监控，完成后用 inspect_workflow_result 核对原始文件及 CSV。批量CIF时仍是单job（内部xargs并行）。",
         "schema": {
             "type": "object",
             "properties": {
@@ -3481,7 +3481,9 @@ _SCHEMAS = {
             "on an input_dir), collect (parse results.csv from job_work_dir), pipeline "
             "(inputs + submit). For a managed pipeline omit output and expected_outputs. "
             "A dependent sandbox reads job_work_dir/results.csv (MOF is a material ID, "
-            "<gas>_density_mol_L is mol/L, total_density_molec_A3 is molecules per cubic angstrom). "
+            "<gas>_density_mol_L is mol/L, total_density_molec_A3 is molecules per cubic angstrom, "
+            "<gas>_max_density_over_bulk_dimensionless is the native Max_density/bulk ratio "
+            "when printed, blank when unknown and absent from older CSVs). "
             "The runner resolves the actual attempt folder. For diagnostics use "
             "job_work_dir/input_dir/<material>/output.dat and solver.log as format text. "
             "Inside the sandbox each mounts as /inputs/<input_id>.log.\n"

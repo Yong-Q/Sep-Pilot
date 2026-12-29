@@ -2,7 +2,7 @@
 Parse cDFT output files and collect results into a CSV.
 
 For each MOF in {work_dir}/input_dir/:
-  - output.dat  → gas adsorption densities (mol/L) and percentages
+  - output.dat  → gas densities (mol/L), percentages and optional dimensionless peak/bulk ratios
   - hr.dat       → Henry constants (mol/L/atm)
 
 Output: {work_dir}/results.csv  (or custom path)
@@ -19,6 +19,7 @@ hr.dat format:
   1 0.246679
 """
 
+import math
 import os
 import re
 import csv
@@ -28,12 +29,14 @@ from pathlib import Path
 
 def parse_output_dat(path):
     """
-    Returns dict: {gas_idx(int): {'density': float, 'percentage': float}}
+    Each gas has density, percentage and an optional max_density_over_bulk_dimensionless.
     Also returns total_density (float or None).
     """
     result = {}
     total  = None
     in_mol = False
+    peak_header = False
+    peak_re = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
     mol_re = re.compile(r'^\s*(\d+)\s+([\d.eE+\-]+)\s+\(([\d.]+)%\)')
     tot_re = re.compile(r'total density[:\s]+([\d.eE+\-]+)', re.IGNORECASE)
 
@@ -42,6 +45,7 @@ def parse_output_dat(path):
             for line in f:
                 if 'Molecule' in line and 'Average_density' in line:
                     in_mol = True
+                    peak_header = line.split() == ['Molecule', 'Average_density(mol/L)', 'Max_density/bulk']
                     continue
                 if in_mol:
                     m = mol_re.match(line)
@@ -51,6 +55,13 @@ def parse_output_dat(path):
                             'density':    float(m.group(2)),
                             'percentage': float(m.group(3)),
                         }
+                        # The final field is a ratio, not an absolute density.
+                        # Older outputs may lack it. Never impute a zero.
+                        token = line[m.end():].strip()
+                        if peak_header and len(token) <= 64 and peak_re.fullmatch(token):
+                            ratio = float(token)
+                            if math.isfinite(ratio) and ratio >= 0:
+                                result[idx]['max_density_over_bulk_dimensionless'] = ratio
                         continue
                     t = tot_re.search(line)
                     if t:
@@ -118,6 +129,8 @@ def collect_results(work_dir, gases, output_csv=None):
     for i, g in enumerate(gases):
         header.append(f'{g}_henry_mol_L_atm')
 
+    # Preserve the order of all legacy fields.
+    header.extend(f'{g}_max_density_over_bulk_dimensionless' for g in gases)
     rows = []
 
     if not os.path.isdir(input_dir_path):
@@ -150,6 +163,11 @@ def collect_results(work_dir, gases, output_csv=None):
         for i in range(n_gases):
             row[header[1 + 2 * n_gases + 1 + i]] = henry.get(i, '')
 
+        for i, gas in enumerate(gases):
+            component = adsorption.get(i + density_offset, {})
+            row[gas + '_max_density_over_bulk_dimensionless'] = component.get(
+                'max_density_over_bulk_dimensionless', '')
+
         rows.append(row)
 
     with open(output_csv, 'w', newline='') as f:
@@ -175,5 +193,5 @@ if __name__ == '__main__':
     out = args.output or os.path.join(args.work_dir, 'results.csv')
     print(f"Collected {len(rows)} MOFs → {out}")
     if rows:
-        success = sum(1 for r in rows if any(r[k] != '' for k in r if 'density' in k))
+        success = sum(1 for r in rows if any(r[g+'_density_mol_L'] != '' for g in args.gases))
         print(f"  Successful (has density): {success}/{len(rows)}")

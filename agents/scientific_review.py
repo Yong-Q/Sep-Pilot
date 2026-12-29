@@ -587,6 +587,9 @@ def native_result_sources(state, evidence_root, answer=None, *, selected_steps=N
                             'call_id': record['call_id'], **{k: expected[k] for k in ('step_id','attempt_id','job_ids')},
                             'method_facts': facts,
                             'artifact_observations':observations,'typed_scientific_facts_available':bool(facts)})
+            if expected['tool'] == 'run_pore_analysis' and facts.get('pore_native'):
+                from .pore_facts import submission_evidence
+                sources[-1]['controller_evidence'] = submission_evidence(root.parent, node, facts['pore_native'])
             if (expected['tool'] == 'run_cdft' and node.get('status') == 'succeeded'
                     and node['contract'].get('arguments',{}).get('action') == 'submit'
                     and facts.get('cdft_native',{}).get('original_input_facts')):

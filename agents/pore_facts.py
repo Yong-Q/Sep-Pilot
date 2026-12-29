@@ -115,3 +115,19 @@ def inspect_pore(root, work, arguments, result):
                 attempted=count, completed=len(rows), rows=rows[:24], omitted=len(rows[24:]),
                 probe_radius_A=None if diameters else arguments.get('probe_radius', 1.525),
                 n_samples=None if diameters else arguments.get('n_samples',5000))
+
+
+def submission_evidence(root, node, facts):
+    """Expose the exact approved request even for a job retained across an edit."""
+    from .slurm_evidence import cpu_request
+    try:
+        dispatch = facts['dispatch']
+        job, = node['job_ids']
+        expected = dispatch['submitted_script']
+        raw, source = read_owned(root, Path(expected['path']), limit=2*1024**2)
+        if source == expected and str(job) == dispatch['job_id']:
+            return dict(job_id=str(job), script=source,
+                        requested_resources=cpu_request(raw, node['effective_arguments']))
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+        pass
+    return {'status': 'unverified'}

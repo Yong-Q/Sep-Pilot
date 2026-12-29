@@ -180,7 +180,7 @@ def _outputs(data,gases):
             if density<0 or not 0<=percentage<=100:raise ValueError('invalid native density or percentage')
             values[index]={'density_mol_L':density,'percentage':percentage}
             peak = line[match.end():].strip()
-            if has_peak and _PRINTED_SCALAR.fullmatch(peak):
+            if has_peak and len(peak) <= 64 and _PRINTED_SCALAR.fullmatch(peak):
                 ratio = float(peak)
                 if math.isfinite(ratio) and ratio >= 0:
                     values[index]['max_density_over_bulk_dimensionless'] = ratio
@@ -418,8 +418,15 @@ def collected_cdft_row_errors(rows, quality, gases):
     for row in rows:
         native=quality['materials'][row['MOF']]
         for gas in gases:
-            targets={gas+'_density_mol_L':native.get('output_facts',{}).get('components',{}).get(gas,{}).get('density_mol_L'),
+            component=native.get('output_facts',{}).get('components',{}).get(gas,{})
+            targets={gas+'_density_mol_L':component.get('density_mol_L'),
                      gas+'_henry_mol_L_atm':native.get('henry_mol_L_atm',{}).get(gas)}
+            # Legacy CSVs have no ratio column. If present, the column must
+            # agree with native results, including absence of a printed peak.
+            peak_key=gas+'_max_density_over_bulk_dimensionless'
+            expected_peak=component.get('max_density_over_bulk_dimensionless')
+            if peak_key in row and (expected_peak is not None or row[peak_key] != ''):
+                targets[peak_key]=expected_peak
             for key,expected in targets.items():
                 try:
                     if expected is None or not math.isclose(_finite(row.get(key)),expected,rel_tol=1e-10,abs_tol=1e-12):
