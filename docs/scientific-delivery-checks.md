@@ -52,3 +52,22 @@ Two additional MPI tasks varied temperature, step count and decision thresholds.
 For three separate surface-area requests, skipping unnecessary volume sampling retained all six observed surface areas at the requested precision. Median end-to-end latency fell from 525.65 to 349.45 seconds. Concurrency and cluster load also changed between runs. One earlier review lacked sufficient evidence when a completion marker was temporarily unreadable. The reader now requests shared-file access for the marker and native results together.
 
 A thermodynamics-only MD run keeps the MPI stage, native LAMMPS structure, solver log, energy and step records. It skips ASE conversion to CIF. The default still exports the final structure for geometry workflows. The scheduler uses repeated slow interface starts as a short-lived local tie-breaker among equivalent MD placements. Explicit placement constraints remain in force.
+
+## Paired Zeo++ benchmark
+
+The 20 questions covered pore diameters and accessible surface areas. Each question used two structures, with some reused across questions. Both systems received identical Chinese prompts and source CIFs, used GPT `gpt-6.2-sol` with medium reasoning effort, and ran CPU Zeo++ with one CPU core and 2 GiB per Slurm job. Sep-Pilot ran at `3607578`. The local SimMOF adaptation was based on `ff795e3`, with environment compatibility changes and retrieval disabled because its corpus was unavailable. Its analysis and reply used a text callback and calculations executed through the host.
+
+A task passed when it satisfied all five criteria. Independent checks used the native files for each arm, with a numerical tolerance of 0.5% relative or 0.00005 absolute, whichever was larger. Zero values and discrete decisions had to match exactly. Text scoring included non-blinded review.
+
+| Criterion | Sep-Pilot | Local SimMOF |
+|---|---:|---:|
+| Native results for both structures | 20/20 | 18/20 |
+| Requested solver settings | 20/20 | 14/20 |
+| Correct raw values in the final reply | 20/20 | 9/20 |
+| Correct derivation and decision | 20/20 | 5/20 |
+| Scientific limitations stated | 20/20 | 18/20 |
+| All five criteria | 20/20 | 5/20 |
+
+Sep-Pilot ran all 20 tasks and delivered its answers without operator assistance on individual tasks. Its internal review verified 19 tasks. An independent review of the saved native files confirmed the remaining answer (task 12). Two SimMOF runs stopped before calculation due to JSON parsing errors.
+
+Measured end-to-end time includes queueing, calculation, output availability and final reply generation. Across the 18 pairs with native results and replies on both sides, the medians were 277.38 s for Sep-Pilot and 357.67 s for SimMOF. They were 242.02 s and 357.67 s for the 14 pairs with matching settings, and 525.65 s and 362.94 s for the five pairs that both systems passed. SimMOF was faster on all five of these passing pairs. Cluster loads were not randomized. These comparisons describe this task set and local configuration.

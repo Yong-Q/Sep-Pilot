@@ -1,6 +1,8 @@
 <div align="center">
 
-# SEP-PILOT
+<img src="docs/figures/sep-pilot-logo.png" width="100" alt="Sep-Pilot logo">
+
+# Sep-Pilot
 
 ### An intelligent workspace for molecular simulation and materials research
 
@@ -14,9 +16,9 @@ Sep-Pilot brings conversations, task graphs, and computational tools together in
 
 ![A membrane screening request beside its proposed task graph](docs/figures/03_platform.png)
 
-*Workspace concept (BiMemAgent branding), not a screenshot of the current Sep-Pilot interface. The settings and job logs are illustrative.*
+*Sep-Pilot workspace concept with illustrative settings and job logs.*
 
-![SEP-PILOT agent collaboration architecture](docs/architecture-overview.png)
+![Sep-Pilot agent collaboration architecture](docs/architecture-overview.png)
 
 The diagram shows the principal roles and data flow. The lifecycle diagram shows how a Slurm node advances from dispatch through monitoring and result verification. [Slurm workflow lifecycle](docs/autonomous-science-validation.md#slurm-workflow-lifecycle)
 
@@ -155,6 +157,22 @@ Workflow job states, tool receipts, and files help trace result provenance. `pre
 In a 30-question GPT evaluation, 24 tasks reached a checked answer on the first attempt. Repeating the six failed tasks after fixes raised the cumulative count to 28 within the test windows. Two pinned MPI jobs exceeded the 900-second window. Replaying their saved completion notifications after the jobs finished delivered both answers without resubmission. These results span multiple development snapshots. [Evaluation scope and limitations](docs/scientific-delivery-checks.md#complex-task-evaluation)
 
 For surface area and density, Zeo++ now supports `properties=surface`. Use `properties=all` for pore volume or void fraction. Select `thermo_only=true` for MD time series when a downstream step does not require a final CIF. The [optional GPT Messages adapter](docs/gpt-messages-bridge.md) keeps tool execution under application control.
+
+### Paired Zeo++ benchmark
+
+Sep-Pilot completed the computations and answers for all 20 paired tasks without per-task operator intervention. Independent scoring found that **20/20** Sep-Pilot tasks and **5/20** tasks from a local SimMOF adaptation met all five delivery criteria. Sep-Pilot's internal review verified 19 tasks directly. The remaining answer passed independent review against its native outputs.
+
+| Timing subset | Pairs | Sep-Pilot median | Local SimMOF median |
+|---|---:|---:|---:|
+| Native results and replies from both systems | 18 | 277 s | 358 s |
+| Both used the requested settings | 14 | 242 s | 358 s |
+| Both passed all delivery criteria | 5 | 526 s | 363 s |
+
+Both systems used the same GPT model, prompts, source structures and Slurm requests. The local SimMOF adaptation ran with retrieval disabled because its corpus was unavailable. Scoring was non-blinded and wall-clock timing includes queueing. [Protocol and scoring details](docs/scientific-delivery-checks.md#paired-zeo-benchmark)
+
+### Release regression checks
+
+The release at `5dff250` passed 5,053 backend tests with eight skips and all 89 frontend tests. The production frontend build passed.
 
 ### December 28, 2026 regression checks
 
